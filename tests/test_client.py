@@ -986,6 +986,54 @@ def test_conversation_to_markdown_renders_tool_content():
     assert "It's sunny and 72°F." in md
 
 
+def _chain_conv(messages: list[tuple[str, str]]) -> dict:
+    """A conversation from (uuid, parent_uuid) pairs; each message's text is its uuid."""
+    return {
+        "uuid": "tree-conv",
+        "name": "Tree",
+        "model": "claude-sonnet-4-20250514",
+        "created_at": "2024-01-01T10:00:00Z",
+        "updated_at": "2024-01-01T10:00:00Z",
+        "chat_messages": [
+            {
+                "uuid": uuid,
+                "sender": "human" if i % 2 == 0 else "assistant",
+                "content": [{"type": "text", "text": f"<{uuid}>"}],
+                "parent_message_uuid": parent,
+                "index": i,
+            }
+            for i, (uuid, parent) in enumerate(messages)
+        ],
+    }
+
+
+def test_conversation_to_markdown_renders_thread_deeper_than_recursion_limit():
+    import sys
+
+    depth = sys.getrecursionlimit() * 3
+    root = "00000000-0000-4000-8000-000000000000"
+    pairs = [(f"m{i}", f"m{i - 1}" if i else root) for i in range(depth)]
+
+    md = conversation_to_markdown(_chain_conv(pairs))
+
+    assert md.count("**Human**") + md.count("**Claude**") == depth
+    assert md.index("<m0>") < md.index(f"<m{depth - 1}>")
+    assert "#### Thread" not in md
+
+
+def test_conversation_to_markdown_renders_each_branch_as_thread_in_order():
+    root = "00000000-0000-4000-8000-000000000000"
+    md = conversation_to_markdown(
+        _chain_conv([("a", root), ("b", "a"), ("c1", "b"), ("c2", "b"), ("d", "c1")])
+    )
+
+    thread1, thread2 = md.split("#### Thread 1\n")[1].split("#### Thread 2\n")
+    order = lambda s: [t for t in ("a", "b", "c1", "c2", "d") if f"<{t}>" in s]  # noqa: E731
+    assert order(thread1) == ["a", "b", "c1", "d"]
+    assert order(thread2) == ["a", "b", "c2"]
+    assert thread1.index("<c1>") < thread1.index("<d>")
+
+
 @patch("claude_client._transport.requests")
 def test_conversations_pull_created(mock_req, client, tmp_path):
     mock_req.get.side_effect = [

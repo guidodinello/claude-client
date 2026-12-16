@@ -66,6 +66,10 @@ def conversation_to_markdown(
     if not messages:
         return "\n".join(lines)
 
+    children: dict[str, list[ChatMessageDict]] = {}
+    for m in messages:
+        children.setdefault(m.get("parent_message_uuid", ""), []).append(m)
+
     def find_roots() -> list[ChatMessageDict]:
         roots = []
         for m in messages:
@@ -74,19 +78,25 @@ def conversation_to_markdown(
         return roots
 
     def find_all_paths(start: ChatMessageDict) -> list[list[ChatMessageDict]]:
+        # Iterative on purpose: a recursive walk is one stack frame per message, so a
+        # thread longer than Python's recursion limit (~1000) raised RecursionError.
         paths: list[list[ChatMessageDict]] = []
-
-        def dfs(node: ChatMessageDict, path: list[ChatMessageDict]) -> None:
+        path: list[ChatMessageDict] = []
+        seen: set[str] = set()
+        stack: list[tuple[ChatMessageDict, int]] = [(start, 0)]
+        while stack:
+            node, depth = stack.pop()
+            if node["uuid"] in seen:  # a malformed parent cycle must not loop forever
+                continue
+            seen.add(node["uuid"])
+            del path[depth:]
             path.append(node)
-            children = [m for m in messages if m.get("parent_message_uuid") == node["uuid"]]
-
-            if not children:
+            node_children = children.get(node["uuid"], [])
+            if not node_children:
                 paths.append(path.copy())
             else:
-                for child in children:
-                    dfs(child, path.copy())
-
-        dfs(start, [])
+                # reversed so the first child is popped first, keeping thread order
+                stack.extend((child, depth + 1) for child in reversed(node_children))
         return paths
 
     def format_content(content_list: list[MessageContentDict]) -> str:
