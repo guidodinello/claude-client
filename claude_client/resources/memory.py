@@ -8,6 +8,8 @@ from logger import get_logger
 from rich.progress import Progress
 
 from .. import _manifest
+from .._files import save_text
+from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, listed_id
 from .._transport import BASE_URL, Transport
 from ..models import MelangeEntryDict, MelangeFileDict, MemoryDict
 
@@ -112,9 +114,7 @@ class MemoryResource:
         )
         return resp.json()
 
-    def pull(
-        self, out_dir: str | Path, *, force: bool = False, prune: bool = False
-    ) -> dict[str, str]:
+    def pull(self, out_dir: str | Path, *, force: bool = False, prune: bool = False) -> PullReport:
         """
         Mirror every chat-capable org's melange memory to `{out_dir}/{org_id}/<path>`.
 
@@ -126,13 +126,16 @@ class MemoryResource:
         `version`: a file is only read when its version changed or the local copy is
         missing (or force=True). prune=True deletes local files whose path is gone from
         a successful listing. An org answering 404 to `melange/list` doesn't have
-        melange: it's logged and skipped, not a failure. Any other listing error
-        propagates. A failed per-file read is logged, reported "failed", and keeps the
-        previous local copy; an unsafe remote path is reported "rejected" and never
-        written. Returns `{"{org_id}{path}": status}`.
+        melange: it's logged and skipped, not a failure. But if its manifest shows that
+        it had entries before, it's reported "not_saved" under its org id, and its local
+        files are left alone. Any other listing error propagates.
+
+        Returns `{"{org_id}{path}": status}`. A file that couldn't be read or written is
+        "failed", one with an unsafe remote path "rejected"; both keep any previous local
+        copy, and the result's `not_saved` list has the reason.
         """
         out = Path(out_dir)
-        results: dict[str, str] = {}
+        report = PullReport()
         with Progress() as progress:
             for org_id in self._t.chat_capable_org_ids():
                 scoped = type(self)(self._t.scoped(org_id))
@@ -141,77 +144,83 @@ class MemoryResource:
                 except requests.exceptions.HTTPError as exc:
                     if not _is_not_found(exc):
                         raise
-                    logger.warning("Melange memory not enabled for org %s, skipping", org_id)
+                    if _manifest.load(out / org_id):
+                        gone = NotSaved(
+                            ItemKind.MEMORY, org_id, org_id, FailureCause.LISTING_GONE, "404"
+                        )
+                        report.fail(gone)
+                    else:
+                        logger.warning("Melange memory not enabled for org %s, skipping", org_id)
                     continue
-                org_results = scoped._pull_org(
-                    listed, out / org_id, force=force, prune=prune, progress=progress
+                scoped._pull_org(
+                    listed,
+                    out,
+                    org_id,
+                    force=force,
+                    prune=prune,
+                    progress=progress,
+                    report=report,
                 )
-                results.update({f"{org_id}{path}": status for path, status in org_results.items()})
-        return results
+        return report
 
     def _pull_org(
         self,
         listed: list[MelangeEntryDict],
-        out: Path,
+        out_root: Path,
+        org_id: str,
         *,
         force: bool,
         prune: bool,
         progress: Progress,
-    ) -> dict[str, str]:
-        """Pull one org's listed entries into `out`; returns `{remote_path: status}`."""
+        report: PullReport,
+    ) -> None:
+        """Pull one org's listed entries into `{out_root}/{org_id}`, filling `report`."""
+        paths = [listed_id(entry, "path") for entry in listed]
+        out = out_root / org_id
         out.mkdir(parents=True, exist_ok=True)
         previous = _manifest.load(out)
-        results: dict[str, str] = {}
         # Paths confirmed present this run — kept separate from what gets saved (see
         # `_manifest.prune_targets`).
         entries: dict[str, _manifest.ManifestEntry] = {}
 
-        task = progress.add_task(f"Pulling memory — org {out.name}", total=len(listed))
-        for entry in listed:
-            path = entry["path"]
+        task = progress.add_task(f"Pulling memory — org {org_id}", total=len(listed))
+        for path, entry in zip(paths, listed, strict=True):
             progress.advance(task)
-            try:
-                local = _safe_local_path(out, path)
-            except MelangePathError as exc:
-                logger.error("Skipping melange entry: %s", exc)
-                results[path] = "rejected"
-                continue
-            relpath = local.relative_to(out).as_posix()
-            version = entry["version"]
+            key = f"{org_id}{path}"
             prev = previous.get(path)
-            if (
-                not force
-                and prev is not None
-                and prev.filename == relpath
-                and prev.updated_at == version
-                and local.exists()
-            ):
-                results[path] = "unchanged"
+            if prev is not None:  # until it's saved below, so a failed entry is never pruned
                 entries[path] = prev
-                continue
-            try:
+            with report.item(ItemKind.MEMORY, key, key, status="failed"):
+                try:
+                    local = _safe_local_path(out, path)
+                except MelangePathError:
+                    unsafe = NotSaved(ItemKind.MEMORY, key, key, FailureCause.UNSAFE_PATH)
+                    report.fail(unsafe, status="rejected")
+                    continue
+                relpath = local.relative_to(out).as_posix()
+                version = entry["version"]
+                if (
+                    not force
+                    and prev is not None
+                    and prev.filename == relpath
+                    and prev.updated_at == version
+                    and local.exists()
+                ):
+                    report[key] = "unchanged"
+                    continue
                 content = self.read_entry(path)["content"]
-            except requests.exceptions.RequestException as exc:
-                logger.warning("Failed to read melange entry %s, skipping: %s", path, exc)
-                results[path] = "failed"
-                if prev is not None:  # still listed, so keep the old copy and its entry
-                    entries[path] = prev
-                continue
-            existed = local.exists()
-            local.parent.mkdir(parents=True, exist_ok=True)
-            local.write_text(content, encoding="utf-8")
-            results[path] = "updated" if existed else "created"
-            # `updated_at` holds melange's `version`, the remote change token.
-            entries[path] = _manifest.ManifestEntry(filename=relpath, updated_at=version)
+                report[key] = save_text(local, content, force=True)
+                # `updated_at` holds melange's `version`, the remote change token.
+                entries[path] = _manifest.ManifestEntry(filename=relpath, updated_at=version)
 
         to_save = {**previous, **entries}
         if prune:
-            for path, filename in _manifest.prune_targets(previous, entries):
+            filenames = {path: path.removeprefix("/") for path in paths}
+            for path, filename in _manifest.prune_targets(previous, entries, filenames):
                 stale = out / filename
                 stale.unlink(missing_ok=True)
                 _remove_empty_parents(stale, out)
-                results[path] = "deleted"
+                report[f"{org_id}{path}"] = "deleted"
                 if path not in entries:
                     to_save.pop(path, None)
         _manifest.save(out, to_save)
-        return results

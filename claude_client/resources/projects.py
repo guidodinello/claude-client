@@ -5,12 +5,22 @@ from pathlib import Path
 
 from curl_cffi import requests
 from logger import get_logger
+from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from .. import _manifest
+from .._files import save_text
+from .._outcome import ItemKind, PullReport, item_failure, listed_id, printable
 from .._transport import BASE_URL, Transport
 from ..exceptions import NotFoundError
-from ..models import MemoryDict, ProjectDict, ProjectExport, ProjectPullResult, ProjectSyncResult
+from ..models import (
+    AccountPullResult,
+    MemoryDict,
+    ProjectDict,
+    ProjectExport,
+    ProjectPullResult,
+    ProjectSyncResult,
+)
 from ..render import render_project, render_project_metadata, slugify
 from .conversations import ConversationsResource
 from .docs import DocsResource
@@ -24,6 +34,12 @@ def _memory_is_frozen(memory_data: MemoryDict) -> bool:
     # `project_import` is present but null for projects that were never migrated.
     project_import = memory_data.get("project_import") or {}
     return project_import.get("status") == "migrated"
+
+
+def _project_name(project: ProjectDict, uuid: str) -> str:
+    """The project's name, or its uuid if claude.ai sent none. An empty name stays empty."""
+    name = project.get("name")
+    return name if isinstance(name, str) else uuid
 
 
 def _resolve_project_slugs(
@@ -45,11 +61,8 @@ def _resolve_project_slugs(
     already-stable slug on disk.
     """
     stable = {uuid: entry.filename for uuid, entry in previous.items()}
-    new_candidates = {
-        project["uuid"]: slugify(project.get("name", project["uuid"]))
-        for _, project in projects
-        if project["uuid"] not in previous
-    }
+    names = {(uuid := listed_id(project)): _project_name(project, uuid) for _, project in projects}
+    new_candidates = {uuid: slugify(name) for uuid, name in names.items() if uuid not in previous}
     counts: dict[str, int] = {}
     for slug in new_candidates.values():
         counts[slug] = counts.get(slug, 0) + 1
@@ -229,23 +242,28 @@ class ProjectsResource:
         force: bool,
         prune: bool,
         progress: Progress,
-        label: str | None = None,
-    ) -> ProjectSyncResult:
+        docs: PullReport,
+        conversations: PullReport,
+    ) -> None:
         """
         Worker for `pull` — pulls into an already-open, caller-owned `progress` (see
         `pull_all`, which passes its own `Progress` here so every project's docs/
         conversations tasks render in one shared display instead of each project
-        opening its own).
+        opening its own). Fills the caller's reports, so what was done is known even if
+        this raises.
         """
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
 
         project = self.get(project_id)
-        label = label or project.get("name", project_id)
+        name = _project_name(project, project_id)
+        # Progress parses labels as markup and prints them: a name like "[/x]", or one that
+        # isn't valid text, would crash the display and with it the whole run.
+        label = escape(printable(name))
         memory_data = self._memory.get(project_id)
         meta = ProjectExport(
             uuid=project_id,
-            name=project.get("name", ""),
+            name=name,
             description=project.get("description", ""),
             instructions=project.get("prompt_template", ""),
             archived_at=project.get("archived_at"),
@@ -253,26 +271,26 @@ class ProjectsResource:
             memory_frozen=_memory_is_frozen(memory_data),
             controls=memory_data.get("controls", []),
         )
-        (out / "project.md").write_text(render_project_metadata(meta), encoding="utf-8")
+        save_text(out / "project.md", render_project_metadata(meta), force=True)
 
-        docs_results = self._docs._pull_worker(
+        self._docs._pull_worker(
             project_id,
             out / "docs",
             force=force,
             prune=prune,
             progress=progress,
             label=f"{label} — docs",
+            report=docs,
         )
-        conversations_results = self._conversations._pull_into(
+        self._conversations._pull_into(
             project_id,
             out / "conversations",
             force=force,
             prune=prune,
             progress=progress,
             label=f"{label} — conversations",
+            report=conversations,
         )
-
-        return ProjectSyncResult(path=out, docs=docs_results, conversations=conversations_results)
 
     def pull(
         self,
@@ -290,16 +308,25 @@ class ProjectsResource:
         conversations/ are pulled incrementally via DocsResource.pull /
         ConversationsResource.pull; pass force=True to make those unconditional too, and
         prune=True to delete local docs/conversations removed on the web.
-        Returns the output directory path plus a per-file status for docs/conversations.
+        Returns the output directory path plus a per-file status for docs/conversations;
+        its `not_saved` lists what couldn't be saved, with the reason.
         """
+        result = ProjectSyncResult(Path(output_dir), PullReport(), PullReport())
         with Progress() as progress:
-            return self._pull_worker(
-                project_id, output_dir, force=force, prune=prune, progress=progress
+            self._pull_worker(
+                project_id,
+                output_dir,
+                force=force,
+                prune=prune,
+                progress=progress,
+                docs=result.docs,
+                conversations=result.conversations,
             )
+        return result
 
     def pull_all(
         self, out_dir: str | Path, *, force: bool = False, prune: bool = False
-    ) -> dict[str, ProjectPullResult]:
+    ) -> AccountPullResult:
         """
         Pull every project across every chat-capable org on this account.
 
@@ -311,6 +338,12 @@ class ProjectsResource:
         keeps working) and carries the exception on failure via `.error`, letting
         callers implement their own per-project retry/backoff instead of the library
         absorbing the failure.
+
+        A project that pulled to the end is truthy even if some doc or conversation in it
+        failed. The result's `not_saved` lists all of those, across every project. Two
+        projects with the same name share a key in the map, so use `projects` to see each
+        project's own result. An expired token, a Cloudflare block or a full disk isn't
+        about one project: it raises.
 
         Pass prune=True to also delete per-project docs/conversations removed on the
         web (via `pull`) and to remove local project directories for projects deleted
@@ -326,7 +359,7 @@ class ProjectsResource:
         slugs = _resolve_project_slugs(projects, previous)
 
         scoped: dict[str, ProjectsResource] = {}
-        results: dict[str, ProjectPullResult] = {}
+        results = AccountPullResult()
         # uuids confirmed present this run — see docs.py::pull for why this is kept
         # separate from what gets saved.
         entries: dict[str, _manifest.ManifestEntry] = {}
@@ -335,8 +368,10 @@ class ProjectsResource:
             for org_id, project in projects:
                 resource = scoped.setdefault(org_id, self._scoped(org_id))
                 uuid = project["uuid"]
-                name = project.get("name", uuid)
+                name = _project_name(project, uuid)
                 slug = slugs[uuid]
+                docs, conversations = PullReport(), PullReport()
+                error: Exception | None = None
                 try:
                     resource._pull_worker(
                         uuid,
@@ -344,19 +379,30 @@ class ProjectsResource:
                         force=force,
                         prune=prune,
                         progress=progress,
-                        label=name,
+                        docs=docs,
+                        conversations=conversations,
                     )
-                    results[name] = ProjectPullResult(ok=True)
                     entries[uuid] = _manifest.ManifestEntry(filename=slug, updated_at="")
-                except requests.exceptions.RequestException as exc:
-                    logger.warning("Failed to pull project '%s', skipping: %s", name, exc)
-                    logger.debug("Project '%s' pull failure detail", name, exc_info=exc)
-                    results[name] = ProjectPullResult(ok=False, error=exc)
+                except Exception as exc:
+                    failure = item_failure(ItemKind.PROJECT, uuid, name, exc)
+                    logger.warning("Could not save %s", failure)
+                    error = exc
                     # Keep tracking this uuid's directory even on a first-ever failure (its
                     # dir was already created by `pull`'s mkdir), so a later prune run can
                     # still remove it if the project turns out to be gone for good.
                     fallback = _manifest.ManifestEntry(filename=slug, updated_at="")
                     entries[uuid] = previous.get(uuid, fallback)
+                results[name] = ProjectPullResult(
+                    ok=error is None,
+                    error=error,
+                    uuid=uuid,
+                    name=name,
+                    org_id=org_id,
+                    path=out_root / slug,
+                    docs=docs,
+                    conversations=conversations,
+                )
+                results.projects.append(results[name])
                 progress.advance(overall)
 
         to_save = {**previous, **entries}
@@ -364,6 +410,8 @@ class ProjectsResource:
             for uuid, slug in _manifest.prune_targets(previous, entries):
                 shutil.rmtree(out_root / slug, ignore_errors=True)
                 to_save.pop(uuid, None)
+                if not (out_root / slug).exists():
+                    results.deleted.append(slug)
 
         _manifest.save(out_root, to_save)
         return results

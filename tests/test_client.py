@@ -189,9 +189,9 @@ def test_check_auth_401_is_plain_auth_error_not_cloudflare(mock_req, client):
 
 @patch("claude_client._transport.requests")
 def test_check_auth_403_app_layer_json_is_hedged_auth_error(mock_req, client):
-    """A 403 that parses as claude.ai's own JSON error body may be a token problem
-    or a real permission error (e.g. wrong-org access) — the body shape alone can't
-    tell them apart, so the message must not claim expiry unconditionally."""
+    """A 403 with claude.ai's own JSON error body, but not the error code of an invalid
+    token, is probably a real permission error (e.g. wrong-org access): the message must
+    not claim expiry."""
     mock_req.get.return_value = _mock_response(
         {"error": {"type": "permission_error"}},
         status_code=403,
@@ -818,7 +818,8 @@ def test_docs_pull_missing_content_key_leaves_existing_local_file_untouched(
     mock_req, client, tmp_path
 ):
     """If content is missing but a prior successful pull already wrote the file, the
-    existing local copy must be left alone rather than deleted or blanked."""
+    existing local copy must be left alone rather than deleted or blanked — and the
+    doc still reported, since that copy may be out of date."""
     (tmp_path / "notes.md").write_text("hello world")
     no_content_doc = {"uuid": DOC_UUID, "file_name": "notes.md"}
     mock_req.get.side_effect = [
@@ -828,7 +829,7 @@ def test_docs_pull_missing_content_key_leaves_existing_local_file_untouched(
 
     results = client.docs.pull(PROJECT_ID, tmp_path)
 
-    assert "notes.md" not in results  # not reported as missing — the file is right there
+    assert results == {"notes.md": "content_missing"}
     assert (tmp_path / "notes.md").read_text() == "hello world"
 
 
@@ -1246,7 +1247,7 @@ def test_conversations_pull_partial_failure_does_not_abort_others(mock_req, clie
     for u in uuids:
         filename = f"chat-{u}-{u[:8]}.md"
         if u == failing:
-            assert filename not in results
+            assert results[filename] == "not_saved"
             assert not (tmp_path / filename).exists()
         else:
             assert results[filename] == "created"

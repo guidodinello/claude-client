@@ -277,6 +277,92 @@ def test_pull_skips_org_without_melange(server, client, tmp_path):
     assert not (tmp_path / ORG_ID).exists()
 
 
+def _reported(result) -> list[tuple[str, str, str]]:
+    return [(str(n.kind), n.id, str(n.cause)) for n in result.not_saved]
+
+
+def test_pull_reports_an_org_whose_memory_listing_disappeared(server, client, tmp_path):
+    server.orgs = {ORG_ID: {"/profile.md": ("v1", "me")}, OTHER_ORG_ID: {"/x.md": ("v1", "x")}}
+    client.memory.pull(tmp_path)
+    before = (tmp_path / ORG_ID / MANIFEST_NAME).read_bytes()
+    server.orgs[ORG_ID] = None
+
+    results = client.memory.pull(tmp_path, prune=True)
+
+    assert results == {ORG_ID: "not_saved", f"{OTHER_ORG_ID}/x.md": "unchanged"}
+    assert _reported(results) == [("memory", ORG_ID, "listing_gone")]
+    assert (tmp_path / ORG_ID / "profile.md").read_text() == "me"
+    assert (tmp_path / ORG_ID / MANIFEST_NAME).read_bytes() == before
+
+
+def test_pull_stays_quiet_when_the_org_never_had_an_entry(server, client, tmp_path):
+    client.memory.pull(tmp_path)  # a successful, empty listing
+    server.orgs[ORG_ID] = None
+
+    results = client.memory.pull(tmp_path)
+
+    assert results == {}
+    assert results.not_saved == []
+
+
+@pytest.mark.parametrize(
+    ("entry", "cause"),
+    [
+        (("v2", None), "malformed"),
+        (("v2", "half \ud83d"), "malformed"),
+    ],
+)
+def test_pull_bad_content_fails_one_entry_and_keeps_its_copy(
+    server, client, tmp_path, entry, cause
+):
+    server.orgs[ORG_ID] = {"/a.md": ("v1", "a"), "/b.md": ("v1", "b")}
+    client.memory.pull(tmp_path)
+    server.orgs[ORG_ID] = {"/a.md": entry, "/b.md": ("v2", "new b")}
+
+    results = client.memory.pull(tmp_path, prune=True)
+
+    assert results == {f"{ORG_ID}/a.md": "failed", f"{ORG_ID}/b.md": "updated"}
+    assert _reported(results) == [("memory", f"{ORG_ID}/a.md", cause)]
+    assert _tree(tmp_path) == {f"{ORG_ID}/a.md": "a", f"{ORG_ID}/b.md": "new b"}
+
+
+def test_pull_name_the_disk_refuses_fails_one_entry(server, client, tmp_path):
+    long_path = f"/{'x' * 300}.md"
+    server.orgs[ORG_ID] = {long_path: ("v1", "a"), "/b.md": ("v1", "b")}
+
+    results = client.memory.pull(tmp_path)
+
+    assert _reported(results) == [("memory", f"{ORG_ID}{long_path}", "local_file")]
+    assert results[f"{ORG_ID}/b.md"] == "created"
+
+
+def test_pull_prune_keeps_the_copy_of_a_rejected_entry(server, client, tmp_path):
+    server.orgs[ORG_ID] = {"/link/x.md": ("v1", "mine")}
+    client.memory.pull(tmp_path)
+    # The directory became a symlink that leads out of the mirror.
+    moved = tmp_path / "moved"
+    (tmp_path / ORG_ID / "link").rename(moved)
+    (tmp_path / ORG_ID / "link").symlink_to(moved)
+
+    results = client.memory.pull(tmp_path, prune=True)
+
+    assert results == {f"{ORG_ID}/link/x.md": "rejected"}
+    assert _reported(results) == [("memory", f"{ORG_ID}/link/x.md", "unsafe_path")]
+    assert (moved / "x.md").read_text() == "mine"
+
+
+def test_pull_prune_keeps_the_copy_of_an_entry_whose_rename_failed(server, client, tmp_path):
+    """Where names ignore case, both paths are the same file."""
+    server.orgs[ORG_ID] = {"/notes.md": ("v1", "good copy")}
+    client.memory.pull(tmp_path)
+    server.orgs[ORG_ID] = {"/Notes.md": ("v2", None)}
+
+    results = client.memory.pull(tmp_path, prune=True)
+
+    assert results == {f"{ORG_ID}/Notes.md": "failed"}
+    assert (tmp_path / ORG_ID / "notes.md").read_text() == "good copy"
+
+
 def test_pull_propagates_non_404_listing_errors(server, client, tmp_path):
     server.orgs = {ORG_ID: {"/profile.md": ("v1", "me")}}
     server.list_status[ORG_ID] = 500

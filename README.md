@@ -12,6 +12,7 @@ Python client for the Claude.ai web API — manage projects, sync files, and exp
 - List, get, and pull conversations as Markdown files
 - Export a full project to a single Markdown file (title, description, instructions, memory, docs, conversations)
 - Pull a full project to a local directory (project.md, docs/, conversations/) — incremental by default, `--force` to always rewrite, `--prune` to delete local files/dirs removed on the web
+- Know what a pull could not save: every pull reports each item, with a reason for the ones that failed, and one bad item never stops the rest
 - Back up images uploaded to conversations alongside them (`conversations/attachments/<conversation-uuid>/`), linked inline in the conversation's Markdown — only a compressed webp preview is available, not the original upload
 - Migrate a project's docs, conversations, and memory to another project — even across accounts/orgs
 - Back up melange memory (the per-entry project/profile memory) as a file tree per org
@@ -52,6 +53,10 @@ default, so ad-hoc pulls never delete anything). Conversations skip the network 
 when the manifest shows nothing changed; docs get their content for free from the same list
 call that finds them (no separate per-doc fetch), so they're incremental by content match with
 no extra round-trip, and still support pruning.
+
+Every pull command exits 1 if anything could not be saved, and lists each item with its
+reason on stderr. The rest is still pulled, except what's under a project that failed as a
+whole (see [What a pull reports](#what-a-pull-reports)).
 
 ```bash
 # List projects across every chat-capable org on the account
@@ -179,11 +184,20 @@ client.projects.pull(project_id, "./my-project/", prune=True)
 client.projects.pull_all("./all-projects/")  # every project, every org
 client.projects.pull_all("./all-projects/", prune=True)  # also remove deleted projects' dirs
 
-# pull_all returns dict[str, ProjectPullResult]: truthy on success, and .error holds
-# the exception on failure so callers can implement their own per-project retry/backoff
-# instead of the library absorbing per-project failures.
+# pull_all returns {project name: ProjectPullResult}: truthy if the project's pull ran to
+# the end, and .error holds the exception if it didn't, so callers can implement their own
+# per-project retry/backoff instead of the library absorbing per-project failures.
 results = client.projects.pull_all("./all-projects/")
 failed = {name: result.error for name, result in results.items() if not result}
+# Projects can share a name, and a dict only shows the last one: .projects has them all.
+# .deleted lists the project directories removed by prune=True.
+for project in results.projects:
+    print(project.uuid, project.name, project.ok, project.docs, project.conversations)
+
+# What didn't make it? Every pull result has .not_saved, whatever the pull. A project can be
+# ok and still have a conversation in here.
+for item in results.not_saved:
+    print(item.kind, item.id, item.name, item.cause, item.reason)
 
 # Scheduled tasks (Claude Projects/Cowork "Programadas" tab, id from
 # claude.ai/scheduled-task/trig_...) — NOT Claude Code Routines, a separate product
@@ -199,6 +213,37 @@ source = ClaudeClient(source_token, org_id=source_org_id)
 dest = ClaudeClient(dest_token, org_id=dest_org_id)
 migrate_project(source, source_project_id, dest, dest_project_id)
 ```
+
+### What a pull reports
+
+`docs.pull`, `conversations.pull`, `conversations.pull_standalone` and `memory.pull` return a
+`PullReport`: a dict of name to status, plus `not_saved`, a list of `NotSaved` with the
+remote id and the reason. `projects.pull` and `projects.pull_all` results carry the same
+`not_saved` list for everything under them.
+
+| Status | Meaning |
+|---|---|
+| `created`, `updated`, `unchanged` | Saved: the local file matches the web |
+| `deleted` | Removed locally by `prune=True`, because it's gone on the web |
+| `not_saved` | A doc or conversation that failed, or a memory org whose listing is gone (404) though it had entries before |
+| `content_missing` | A doc the server listed without its content |
+| `failed` | An image or a memory file that failed |
+| `rejected` | A memory file with an unsafe path |
+
+An item that wasn't saved keeps its previous local copy, which is never pruned, and is tried
+again on the next run. The exception is a failed `--force` pull of a conversation or memory
+file that hasn't changed on the web: the next plain run reports it `unchanged` without
+fetching it, so repeat the `--force`. Reasons only hold codes and error names, never a token
+or any content.
+
+Some errors aren't about one item, so they raise instead: an invalid or expired token, a
+Cloudflare block, an unusable disk (full, read-only) and a failed listing. Any other 403 from
+claude.ai only costs the item it was for.
+
+A project can also fail as a whole: if its details, its memory (`/memory`), its `project.md`,
+or its docs or conversations listing fails, what comes after that in the project isn't
+pulled. In `pull_all` that project gets `ok=False` and the others go on; `project pull` and
+`projects.pull` raise.
 
 ## Development
 

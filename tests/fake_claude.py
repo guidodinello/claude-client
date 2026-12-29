@@ -1,0 +1,190 @@
+"""A small in-memory claude.ai, so tests describe remote state instead of response order.
+
+`FakeClaude` answers the endpoints a pull uses, by URL. `faults` maps a URL fragment to
+what the server does instead: an exception to raise, or a `FakeResponse` to return.
+"""
+
+import json
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Self
+from unittest.mock import patch
+
+from curl_cffi.requests.exceptions import HTTPError
+
+ORG = "org-1"
+ROOT_MESSAGE = "00000000-0000-4000-8000-000000000000"
+IMAGE_BYTES = b"RIFF fake webp"
+_JSON = {"content-type": "application/json"}
+
+
+class FakeResponse:
+    """Parses its body for real, so malformed JSON fails the way it does in production."""
+
+    def __init__(self, body: str | bytes, status: int = 200, headers: dict | None = None) -> None:
+        self.content = body if isinstance(body, bytes) else body.encode()
+        self.status_code = status
+        self.headers = headers or {}
+
+    @classmethod
+    def of(cls, data: object, status: int = 200) -> Self:
+        return cls(json.dumps(data), status, _JSON)
+
+    @property
+    def text(self) -> str:
+        return self.content.decode()
+
+    def json(self) -> object:
+        return json.loads(self.content)
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise HTTPError(f"HTTP Error {self.status_code}", 0, self)
+
+
+def status(code: int) -> FakeResponse:
+    """claude.ai's own JSON error answer."""
+    return FakeResponse.of({"error": {"type": "synthetic"}}, code)
+
+
+# What every endpoint answers to an invalid token (probed live on 2026-12-29).
+DEAD_TOKEN = FakeResponse.of(
+    {
+        "type": "error",
+        "error": {
+            "type": "permission_error",
+            "details": {"error_code": "account_session_invalid"},
+        },
+    },
+    403,
+)
+CLOUDFLARE = FakeResponse("<html></html>", 403, {"cf-mitigated": "challenge"})
+MALFORMED = FakeResponse('{"cut": ', 200, _JSON)
+
+
+def message(text: str | None, *, files: list[dict] | None = None) -> dict:
+    return {
+        "uuid": "m1",
+        "sender": "human",
+        "parent_message_uuid": ROOT_MESSAGE,
+        "content": None if text is None else [{"type": "text", "text": text}],
+        "files": files or [],
+    }
+
+
+def image(file_uuid: str) -> dict:
+    return {
+        "file_kind": "image",
+        "file_uuid": file_uuid,
+        "file_name": "shot.png",
+        "preview_url": f"/api/{ORG}/files/{file_uuid}/preview",
+    }
+
+
+class FakeClaude:
+    def __init__(self) -> None:
+        self.orgs: list[str] = [ORG]
+        self.projects: dict[str, dict] = {}
+        self.docs: dict[str, list[dict]] = {}
+        self.conversations: dict[str, dict] = {}
+        # {org: {path: (version, content)}}; an org that is absent answers 404.
+        self.memory: dict[str, dict[str, tuple[str, str | None]]] = {ORG: {}}
+        self.faults: dict[str, Exception | FakeResponse] = {}
+        # From the first request matching this on, every answer is DEAD_TOKEN.
+        self.token_dies_at: str | None = None
+        self.token_is_dead = False
+
+    def add_project(self, uuid: str, name: str | None = "Project", *, org: str = ORG) -> str:
+        self.projects[uuid] = {
+            "org": org,
+            "uuid": uuid,
+            "name": name,
+            "description": "",
+            "prompt_template": "",
+        }
+        self.docs[uuid] = []
+        return uuid
+
+    def add_doc(self, project: str, uuid: str, name: str, **content: str | None) -> None:
+        """Pass `content=...`; leave it out for a doc the server lists without content."""
+        self.docs[project].append({"uuid": uuid, "file_name": name, **content})
+
+    def add_chat(
+        self,
+        uuid: str,
+        title: str | None = "Chat",
+        text: str | None = "hello",
+        *,
+        project: str | None = None,
+        updated_at: str = "t1",
+        files: list[dict] | None = None,
+    ) -> None:
+        self.conversations[uuid] = {
+            "uuid": uuid,
+            "name": title,
+            "updated_at": updated_at,
+            "project_uuid": project,
+            "chat_messages": [message(text, files=files)],
+        }
+
+    # ------------------------------------------------------------------ http
+
+    @contextmanager
+    def serve(self) -> Iterator[Self]:
+        with patch("claude_client._transport.requests") as http:
+            http.get.side_effect = lambda url, **_kw: self._answer(url, None)
+            http.post.side_effect = lambda url, *, data, **_kw: self._answer(url, json.loads(data))
+            yield self
+
+    def _answer(self, url: str, payload: dict | None) -> FakeResponse:
+        def asks_for(fragment: str) -> bool:
+            return fragment in url or bool(payload and fragment == payload.get("path"))
+
+        if self.token_dies_at and asks_for(self.token_dies_at):
+            self.token_is_dead = True
+        if self.token_is_dead:
+            return DEAD_TOKEN
+        for fragment, fault in self.faults.items():
+            if asks_for(fragment):
+                if isinstance(fault, Exception):
+                    raise fault
+                return fault
+        path = url.removeprefix("https://claude.ai/api/").split("?")[0]
+        if path == "organizations":
+            return FakeResponse.of(
+                [{"uuid": org, "name": org, "capabilities": ["chat"]} for org in self.orgs]
+            )
+        if re.fullmatch(r"[^/]+/files/[^/]+/preview", path):
+            return FakeResponse(IMAGE_BYTES, 200, {"content-type": "image/webp"})
+        _, org, *rest = path.split("/")
+        match rest:
+            case ["projects"]:
+                return FakeResponse.of([p for p in self.projects.values() if p["org"] == org])
+            case ["projects", project]:
+                return FakeResponse.of(self.projects[project])
+            case ["projects", project, "docs"]:
+                return FakeResponse.of(self.docs[project])
+            case ["projects", project, "conversations_v2"]:
+                chats = [c for c in self.conversations.values() if c["project_uuid"] == project]
+                return FakeResponse.of({"data": chats, "pagination": {"has_more": False}})
+            case ["chat_conversations"]:
+                return FakeResponse.of(list(self.conversations.values()) if org == ORG else [])
+            case ["chat_conversations", uuid]:
+                return FakeResponse.of(self.conversations[uuid])
+            case ["memory"]:
+                return FakeResponse.of({"memory": "", "controls": []})
+            case ["melange", verb]:
+                return self._melange(org, verb, payload or {})
+        raise AssertionError(f"unexpected URL {url}")
+
+    def _melange(self, org: str, verb: str, payload: dict) -> FakeResponse:
+        if org not in self.memory:
+            return status(404)
+        files = self.memory[org]
+        if verb == "list":
+            return FakeResponse.of(
+                {"data": [{"path": path, "version": v} for path, (v, _) in files.items()]}
+            )
+        version, content = files[payload["path"]]
+        return FakeResponse.of({"path": payload["path"], "version": version, "content": content})
