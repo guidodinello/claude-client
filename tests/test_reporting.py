@@ -310,6 +310,31 @@ def test_a_failed_image_is_reported_by_its_own_id(server, client, tmp_path, faul
     assert _manifest(tmp_path)[BAD]["updated_at"] == ""
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        FakeResponse("<html>sign in</html>", 200, {"content-type": "text/html; charset=utf-8"}),
+        FakeResponse('{"error": 1}', 200, {"content-type": "application/json"}),
+        FakeResponse("", 200, {"content-type": "image/webp"}),
+        FakeResponse("something", 200),
+    ],
+    ids=["html", "json", "empty", "no type"],
+)
+def test_an_answer_that_is_not_an_image_is_a_failed_image(server, client, tmp_path, answer):
+    server.add_chat(BAD, "bad", files=[image("img-1")])
+    server.faults["img-1"] = answer
+
+    first = client.conversations.pull_standalone(tmp_path)
+
+    assert _reported(first) == [("image", "img-1", "malformed")]
+    assert not (tmp_path / "attachments").exists()
+    assert "[Image not downloaded: shot.png]" in (tmp_path / BAD_MD).read_text()
+
+    server.faults.clear()
+    second = client.conversations.pull_standalone(tmp_path)
+    assert second == {f"attachments/{BAD}/img-1-shot.webp": "created", BAD_MD: "updated"}
+
+
 @pytest.mark.parametrize("failure", RUN_FAILURES)
 def test_an_image_can_stop_the_run_too(server, client, tmp_path, failure):
     server.add_chat(BAD, "bad", files=[image("img-1")])

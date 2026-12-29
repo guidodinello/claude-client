@@ -9,7 +9,7 @@ from pathlib import Path
 from rich.progress import Progress
 
 from .. import _manifest
-from .._files import save_download, save_text, suffix_for
+from .._files import media_type, save_download, save_text, suffix_for
 from .._outcome import (
     ItemKind,
     NotSaved,
@@ -50,6 +50,7 @@ _MAX_CONVERSATION_FETCH_WORKERS = 5
 # links stay valid) and the directory is owned by exactly one conversation for pruning.
 ATTACHMENTS_DIR = "attachments"
 _IMAGE_TYPE = "image"
+_IMAGE_MEDIA_PREFIX = "image/"
 
 
 def _attachment_stem(conv_uuid: str, image: ChatFileDict | ToolResultItemDict) -> str:
@@ -141,7 +142,8 @@ class ConversationsResource:
     ) -> str:
         """
         Download an image's preview and save it as `stem` + an extension from the
-        response's content-type. Returns the saved relative path.
+        response's content-type. Returns the saved relative path. Raises for an answer that
+        isn't an image, like an error page served as a success.
 
         Only the compressed preview is fetched (a webp, verified live): no endpoint for
         the original upload is known.
@@ -149,7 +151,10 @@ class ConversationsResource:
         # Only called for an image that `is_downloadable`: the session cookie goes with this
         # request, so a preview_url that isn't a claude.ai path must never get here.
         resp = self._t.download(CLAUDE_ORIGIN + image["preview_url"])
-        relpath = stem + suffix_for(resp.headers.get("content-type", ""))
+        content_type = resp.headers.get("content-type", "")
+        if not resp.content or not media_type(content_type).startswith(_IMAGE_MEDIA_PREFIX):
+            raise ValueError("claude.ai answered with something that isn't the image")
+        relpath = stem + suffix_for(content_type)
         save_download(out / relpath, resp.content)
         return relpath
 
