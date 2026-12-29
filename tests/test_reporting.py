@@ -745,6 +745,59 @@ def test_prune_never_deletes_images_by_an_unsafe_id(server, client, tmp_path, ou
     assert list(_manifest(out)) == [GOOD]
 
 
+@pytest.mark.parametrize("pull", ["projects", "docs", "chats", "memory"])
+def test_prune_never_follows_a_link_out_of_the_mirror(server, client, tmp_path, outside, pull):
+    out = tmp_path / "mirror"
+    server.add_project(P)
+    run, directory = {
+        "projects": (lambda: client.projects.pull_all(out, prune=True), out),
+        "docs": (lambda: client.docs.pull(P, out, prune=True), out),
+        "chats": (lambda: client.conversations.pull_standalone(out, prune=True), out),
+        "memory": (lambda: client.memory.pull(out, prune=True), out / ORG),
+    }[pull]
+    run()
+    (outside / "folder").mkdir()
+    (directory / "link").symlink_to(outside)
+    name = "link/folder" if pull == "projects" else "link/keep.md"
+    _edit_manifest(directory, lambda entries: entries.update(gone={"filename": name}))
+
+    run()
+
+    assert _saved_names(outside) == {"keep.md"}
+    assert (outside / "folder").is_dir()
+    assert "gone" not in _manifest(directory)
+
+
+def test_prune_never_follows_a_linked_images_folder(server, client, tmp_path, outside):
+    out = tmp_path / "mirror"
+    client.conversations.pull_standalone(out)
+    (outside / "folder").mkdir()
+    (out / "attachments").symlink_to(outside)
+    _edit_manifest(out, lambda entries: entries.update(folder={"filename": "gone.md"}))
+
+    client.conversations.pull_standalone(out, prune=True)
+
+    assert (outside / "folder").is_dir()
+
+
+def test_a_mirror_reached_through_a_link_is_still_pruned(server, client, tmp_path):
+    (tmp_path / "real").mkdir()
+    out = tmp_path / "mirror"
+    out.symlink_to(tmp_path / "real")
+    server.memory[ORG] = {"/topics/a.md": ("v1", "a")}
+    server.add_chat(GOOD, "good", files=[image("img-1")])
+    client.memory.pull(out)
+    client.conversations.pull_standalone(out / "chats")
+    server.memory[ORG].clear()
+    server.conversations.clear()
+
+    client.memory.pull(out, prune=True)
+    client.conversations.pull_standalone(out / "chats", prune=True)
+
+    assert not list((tmp_path / "real").rglob("*.md"))
+    assert not list((tmp_path / "real").rglob("*.webp"))
+
+
 def test_a_live_project_with_an_unsafe_name_is_pulled_again(server, client, tmp_path, outside):
     out = tmp_path / "mirror"
     server.add_project(P)

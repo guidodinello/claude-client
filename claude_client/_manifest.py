@@ -49,17 +49,21 @@ class ManifestEntry:
     render_version: int | None = None
 
 
-def stays_inside(name: object) -> bool:
+def stays_inside(directory: Path, name: object) -> bool:
     """
-    True if `name` is a relative path to something inside the directory it's joined to.
+    True if `name` is a relative path to something inside `directory`.
 
     A pull writes and deletes what the manifest names, and the manifest is a file anyone can
-    edit. An empty name or "." is the directory itself, so it isn't inside.
+    edit. An empty name or "." is the directory itself, so it isn't inside. Neither is what's
+    behind a link to somewhere else. `name` may be such a link itself, since deleting a link
+    doesn't follow it, and `directory` may be reached through one.
     """
     if not isinstance(name, str) or "\0" in name:
         return False
     path = Path(name)
-    return bool(path.parts) and not path.is_absolute() and ".." not in path.parts
+    if not path.parts or path.is_absolute() or ".." in path.parts:
+        return False
+    return (directory / path).parent.resolve().is_relative_to(directory.resolve())
 
 
 def load(directory: Path) -> dict[str, ManifestEntry]:
@@ -80,7 +84,7 @@ def load(directory: Path) -> dict[str, ManifestEntry]:
         safe = {
             uuid: entry
             for uuid, entry in raw.items()
-            if isinstance(entry, dict) and stays_inside(entry.get("filename"))
+            if isinstance(entry, dict) and stays_inside(directory, entry.get("filename"))
         }
         entries = {uuid: _entry_from_json(entry) for uuid, entry in safe.items()}
     except (ValueError, TypeError) as exc:  # invalid UTF-8 and JSON are both a ValueError

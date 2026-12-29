@@ -275,8 +275,8 @@ If the account has no organization with chats, `pull_all` and `pull_standalone` 
 nothing. Over a folder that already has a backup that's suspicious, so they raise `NotFoundError`
 (the CLI exits 1). Otherwise they log a warning and return an empty result.
 
-A manifest entry whose file name points outside its folder is ignored, and a copy of the manifest is
-kept as `.claude-pull-manifest.json.corrupt`.
+A manifest entry whose file name points outside its folder, also through a link, is ignored, and a
+copy of the manifest is kept as `.claude-pull-manifest.json.corrupt`.
 
 A project can also fail as a whole: if its details, or its docs or conversations listing fails,
 what comes after that in the project isn't pulled. A conversations listing that says there are more

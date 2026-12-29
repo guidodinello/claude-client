@@ -449,7 +449,12 @@ class ConversationsResource:
                     continue
                 to_save.pop(uuid, None)
                 attachments_dir = out / ATTACHMENTS_DIR / uuid
-                if _manifest.stays_inside(uuid) and attachments_dir.exists():
+                is_ours = (
+                    # The id on its own too: an empty one would be the whole folder.
+                    _manifest.stays_inside(out / ATTACHMENTS_DIR, uuid)
+                    and _manifest.stays_inside(out, f"{ATTACHMENTS_DIR}/{uuid}")
+                )
+                if is_ours and attachments_dir.exists():
                     shutil.rmtree(attachments_dir)
                     report[f"{ATTACHMENTS_DIR}/{uuid}"] = "deleted"
         for item in report.not_saved:
