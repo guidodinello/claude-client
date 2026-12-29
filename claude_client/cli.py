@@ -65,10 +65,10 @@ def _count_saved(results: dict[str, str], suffix: str = "") -> int:
 def _report_gaps(result: PullReport | ProjectSyncResult | AccountPullResult) -> None:
     """
     End a pull command: list what isn't fully in the files, and exit 1 if anything wasn't
-    saved. What claude.ai has no way to give, and has a mark in its place, isn't a failure.
+    saved. What claude.ai has no way to give, or is shown out of place, isn't a failure.
     """
     if result.unrendered:
-        print("Left out, with a mark in its place:", file=sys.stderr)
+        print("Incomplete or out of place (not a failure):", file=sys.stderr)
         for item in result.unrendered:
             print(f"  {item}", file=sys.stderr)
     if result.not_saved:

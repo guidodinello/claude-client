@@ -52,8 +52,8 @@ class FailureCause(StrEnum):
 
 class UnrenderedPart(StrEnum):
     """
-    The kinds of thing that can be left out with a mark in their place: `PROJECT_FILE` is a
-    file uploaded to a project, the others are parts of a conversation.
+    The kinds of thing an `Unrendered` can be about: `PROJECT_FILE` is a file uploaded to a
+    project, the others are parts of a conversation.
     """
 
     BLOCK = "block"
@@ -168,11 +168,12 @@ class NotSaved:
 @dataclass(frozen=True, slots=True)
 class Unrendered:
     """
-    Something claude.ai has that a pull can't show or download, and marks in its place.
+    Something that isn't on disk as it is on claude.ai, though nothing failed: it can't be
+    shown or downloaded, or it's shown out of place.
 
     For a conversation, `id` is its uuid and `name` its key in the pull's results. The
-    conversation itself was saved, and its markdown has a mark for each part. One of these
-    stands for every part of the same kind and type: `count` says how many.
+    conversation itself was saved, and its markdown has each part or a mark for it. One of
+    these stands for every part of the same kind and type: `count` says how many.
 
     For a file uploaded to a project (`PROJECT_FILE`), `id` is the file's uuid and `name`
     what it's called on claude.ai. Its mark is in the `index.md` of the project's `files/`.
@@ -196,7 +197,7 @@ class Unrendered:
             case UnrenderedPart.IMAGE:
                 return f"{self.count} image(s) that could not be downloaded from claude.ai"
             case UnrenderedPart.PROJECT_FILE:
-                return f'file of type "{self.type}" that claude.ai offers no download for'
+                return f'file of type "{self.type}" that could not be downloaded from claude.ai'
         return f'{self.count} {self.part}(s) of type "{self.type}" not shown'
 
     def __str__(self) -> str:
@@ -232,9 +233,9 @@ class PullReport(dict[str, str]):
     `not_saved` is the complete list, by remote id. Two items can share a name, and then
     the dict only shows the last one.
 
-    `unrendered` lists what was left out with a mark in its place. What's missing from a
-    conversation is listed by the run that renders it, not by later ones that skip it as
-    unchanged. A project's file that can't be downloaded is listed by every run.
+    `unrendered` lists what's incomplete or out of place though nothing failed. What a
+    conversation has of that is listed by the run that renders it, not by later ones that
+    skip it as unchanged. A project's file that can't be downloaded is listed by every run.
     """
 
     def __init__(self) -> None:
@@ -248,7 +249,7 @@ class PullReport(dict[str, str]):
         self.not_saved.append(item)
 
     def note_unrendered(self, item: Unrendered) -> None:
-        logger.warning("Left out, with a mark in its place: %s", item)
+        logger.warning("Incomplete or out of place: %s", item)
         self.unrendered.append(item)
 
     @contextmanager

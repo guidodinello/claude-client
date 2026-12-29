@@ -1,7 +1,10 @@
 """The files uploaded to a project are saved in its `files/`, or named there and reported."""
 
 import json
+import logging
+import os
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -316,6 +319,21 @@ def test_a_refused_file_is_left_out_and_asked_for_on_every_run(server, client, t
     assert result.unrendered == []
 
 
+@pytest.mark.parametrize("code", [403, 404])
+def test_a_refusal_is_reported_truthfully_and_its_status_logged(
+    server, client, tmp_path, caplog, code
+):
+    server.add_file(P, PDF, "report.pdf")
+    server.faults["document_pdf"] = status(code)
+
+    with caplog.at_level(logging.DEBUG, logger="claude_client"):
+        (item,) = client.projects.pull(P, tmp_path).unrendered
+
+    assert item.reason == 'file of type "document" that could not be downloaded from claude.ai'
+    (debug,) = (r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG)
+    assert f"({code})" in debug
+
+
 @pytest.mark.parametrize(
     ("fault", "cause"),
     [
@@ -484,6 +502,60 @@ def test_prune_keeps_the_copy_of_a_file_uploaded_again_that_failed(server, clien
     assert _saved(tmp_path) == {"pdf-2-report.pdf": b"new"}
 
 
+def _same_file_as(first: str, second: str, directory: Path) -> bool:
+    """Whether this filesystem takes two spellings of a name for one file."""
+    probe = directory / first
+    probe.write_bytes(b"")
+    same = (directory / second).exists()
+    probe.unlink()
+    return same
+
+
+def test_prune_keeps_a_file_whose_name_the_disk_spells_another_way(server, client, tmp_path):
+    """HFS+ gives back a decomposed name for the composed one that was written."""
+    composed, decomposed = (unicodedata.normalize(form, "a\u00f1o.pdf") for form in ("NFC", "NFD"))
+    if not _same_file_as(composed, decomposed, tmp_path):
+        pytest.skip("this filesystem tells the two spellings apart")
+    out = tmp_path / "out"
+    server.add_file(P, PDF, composed)
+    client.projects.pull(P, out)
+    (out / "files" / f"{PDF}-{composed}").rename(out / "files" / f"{PDF}-{decomposed}")
+
+    result = client.projects.pull(P, out, prune=True)
+
+    assert list(_saved(out).values()) == [PDF_BYTES]
+    assert "deleted" not in result.files.values()
+
+
+def test_prune_keeps_a_file_renamed_only_in_case(server, client, tmp_path):
+    if not _same_file_as("a", "A", tmp_path):
+        pytest.skip("this filesystem tells the two spellings apart")
+    out = tmp_path / "out"
+    server.add_file(P, PDF, "report.PDF")
+    client.projects.pull(P, out)
+    server.files[P][0]["file_name"] = "report.pdf"
+
+    result = client.projects.pull(P, out, force=True, prune=True)
+
+    assert list(_saved(out).values()) == [PDF_BYTES]
+    assert "deleted" not in result.files.values()
+
+
+def test_prune_keeps_another_name_of_a_kept_file(server, client, tmp_path):
+    """The same two cases on any filesystem: a hard link is a second name for one file."""
+    server.add_file(P, PDF, "report.pdf")
+    client.projects.pull(P, tmp_path)
+    files, other = tmp_path / "files", f"{PDF}-z.pdf"
+    os.link(files / PDF_NAME, files / other)
+    manifest = files / MANIFEST_NAME
+    manifest.write_text(manifest.read_text().replace(PDF_NAME, other))
+
+    result = client.projects.pull(P, tmp_path, prune=True)
+
+    assert (files / other).exists()
+    assert result.files == {PDF_NAME: "unchanged"}
+
+
 # ------------------------------------------------------------ when the listing fails
 
 BAD_LISTINGS = {
@@ -557,7 +629,7 @@ def test_cli_names_a_file_it_cannot_have_and_exits_zero(
     assert _run_cli(monkeypatch, *command, str(tmp_path)) == 0
 
     err = capsys.readouterr().err
-    assert "Left out" in err
+    assert "Incomplete or out of place (not a failure):" in err
     assert "data.xlsx [xls-1]" in err
 
 

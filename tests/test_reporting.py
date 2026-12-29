@@ -3,6 +3,7 @@
 import errno
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -420,6 +421,21 @@ def test_prune_keeps_both_names_of_a_doc_whose_rename_failed(server, client, tmp
     assert result == {"new.md": "not_saved"}
     assert (tmp_path / "old.md").read_text() == "one"
     assert (tmp_path / "new.md").read_text() == "two"
+
+
+def test_prune_keeps_a_doc_whose_old_and_new_names_are_one_file(server, client, tmp_path):
+    """On a case-insensitive filesystem "Notes.md" and "notes.md" are. Here, a hard link."""
+    server.add_project(P)
+    server.add_doc(P, "d1", "old.md", content="text")
+    client.docs.pull(P, tmp_path)
+    os.link(tmp_path / "old.md", tmp_path / "new.md")
+    server.docs[P][0]["file_name"] = "new.md"
+
+    result = client.docs.pull(P, tmp_path, prune=True)
+
+    assert result == {"new.md": "unchanged"}
+    assert (tmp_path / "old.md").exists()
+    assert _manifest(tmp_path)["d1"]["filename"] == "new.md"
 
 
 @pytest.mark.parametrize("renamed", [False, True])

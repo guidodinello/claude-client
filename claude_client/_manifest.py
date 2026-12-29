@@ -87,6 +87,8 @@ def prune_targets(
     previous: dict[str, ManifestEntry],
     current: dict[str, ManifestEntry],
     listed: Mapping[str, str] | None = None,
+    *,
+    directory: Path | None = None,
 ) -> list[tuple[str, str]]:
     """
     (uuid, filename) pairs from a prior manifest that no longer belong to any uuid
@@ -108,6 +110,10 @@ def prune_targets(
     doc pushed again gets a new uuid under the same name). Those names are compared
     ignoring case, since on some filesystems they are the same file. A pull whose items
     can fail must pass it.
+
+    `directory` is where the files are. With it, a filename is never returned if it's
+    another spelling of a file in `current`: some filesystems ignore case, or give back an
+    accented name in another form, and deleting the "old" name would delete that file.
     """
     current_filenames = {entry.filename for entry in current.values()}
     # Not saved: no entry this run, or still the one carried over from the last run.
@@ -126,4 +132,16 @@ def prune_targets(
         if entry.filename.casefold() in unsaved_filenames:
             continue
         targets.append((uuid, entry.filename))
-    return targets
+    if directory is None or not targets:
+        return targets
+    kept = {_identity(directory / filename) for filename in current_filenames} - {None}
+    return [target for target in targets if _identity(directory / target[1]) not in kept]
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    """What two names of one file share, None if there's no such file."""
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_dev, stat.st_ino

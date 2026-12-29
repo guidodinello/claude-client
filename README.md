@@ -19,7 +19,7 @@ Python client for the Claude.ai web API — manage projects, sync files, and exp
 - Migrate a project's docs, conversations, and memory to another project — even across accounts/orgs
 - Back up melange memory (the per-entry project/profile memory) as a file tree per org
 - Run a Projects/Cowork scheduled task on demand (the "Ejecutar ahora" button)
-- Resource-namespaced Python client (`client.projects`, `client.docs`, `client.conversations`, `client.files`, `client.memory`, `client.orgs`, `client.scheduled_tasks`) and matching CLI
+- Resource-namespaced Python client (`client.projects`, `client.docs`, `client.conversations`, `client.files`, `client.memory`, `client.orgs`, `client.scheduled_tasks`), and a CLI for the everyday operations
 
 ## Installation
 
@@ -115,7 +115,7 @@ claude-client scheduled-task run <task-id>
 
 ## Python usage
 
-The client is namespaced by resource, matching the CLI groups above:
+The client is namespaced by resource:
 
 ```python
 from claude_client import ClaudeClient
@@ -203,8 +203,8 @@ for project in results.projects:
 for item in results.not_saved:
     print(item.kind, item.id, item.name, item.cause, item.reason)
 
-# What was left out, with a mark in its place? Parts of a saved chat (see "What a
-# conversation's Markdown holds") and project files claude.ai offers no download for.
+# What's incomplete or out of place, though nothing failed? Parts of a saved chat (see "What a
+# conversation's Markdown holds") and project files that can't be downloaded from claude.ai.
 # item.id is the uuid of the chat or of the file.
 for item in results.unrendered:
     print(item.id, item.name, item.part, item.type, item.count)

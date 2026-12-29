@@ -11,6 +11,7 @@ from .. import _manifest
 from .._files import media_type, save_download, save_text, suffix_for
 from .._outcome import (
     ItemKind,
+    NotSaved,
     PullReport,
     Unrendered,
     UnrenderedPart,
@@ -174,8 +175,8 @@ class FilesResource:
         docs and conversations are already saved. Nothing on disk is touched then, and a
         project that never had files gets no folder.
 
-        A file claude.ai offers no download for is reported and marked in the index on every
-        run. Nothing about it is remembered, so it's saved as soon as it can be.
+        A file that can't be downloaded from claude.ai is reported and marked in the index on
+        every run. Nothing about it is remembered, so it's saved as soon as it can be.
         """
         out = Path(output_dir)
         files: dict[str, ProjectFileDict] | None = None
@@ -217,9 +218,9 @@ class FilesResource:
         """
         Make sure there is a copy of the file on disk, and return its name.
 
-        None if claude.ai offers no download for it, which is reported here. Any other
-        failure raises, and so does a refusal when there's a copy already (with `force`):
-        the file isn't left out then, it just couldn't be downloaded again.
+        None if claude.ai has no download for it, or refuses it for good, which is reported
+        here. Any other failure raises, and so does a refusal when there's a copy already
+        (with `force`): the file isn't left out then, it just couldn't be downloaded again.
         """
         copies = _copies(out, uuid)
         original_address = _original_address(file)
@@ -235,7 +236,9 @@ class FilesResource:
         except (ForbiddenError, RequestException) as exc:
             if copies or not is_refused_for_good(exc):
                 raise
-            log_frames(f"file {uuid}", exc)
+            # The report says the same whatever the reason: only this line has the status.
+            refusal = NotSaved.from_error(ItemKind.FILE, uuid, _original_filename(uuid, file), exc)
+            log_frames(refusal, exc)
             self._note_left_out(uuid, file, report)
             return None
 
@@ -299,7 +302,7 @@ class FilesResource:
         `missing` has the names of the listed files without a copy. A file uploaded again
         gets a new uuid, so until its new copy is saved the old one is the last good one.
         """
-        for uuid, filename in _manifest.prune_targets(previous, entries):
+        for uuid, filename in _manifest.prune_targets(previous, entries, directory=out):
             if _upload_name(uuid, filename) in missing:
                 continue
             (out / filename).unlink(missing_ok=True)

@@ -358,5 +358,5 @@ class AccountPullResult(dict[str, ProjectPullResult]):
 
     @property
     def unrendered(self) -> list[Unrendered]:
-        """What was left out with a mark in its place, across every project."""
+        """What's incomplete or out of place though nothing failed, across every project."""
         return [item for project in self.projects for item in project.unrendered]
