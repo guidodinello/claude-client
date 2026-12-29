@@ -12,7 +12,7 @@ import pytest
 from claude_client import ClaudeClient
 from claude_client._manifest import MANIFEST_NAME
 
-from .fake_claude import ORG, FakeClaude, status
+from .fake_claude import ORG, FakeClaude, FakeResponse, message, status
 
 P = "project-1"
 ONE, TWO = "aaaaaaaa-1", "aaaaaaaa-2"
@@ -184,24 +184,81 @@ def shared_file(request, server, client, tmp_path):
 def test_two_chats_already_in_one_file_are_told_apart_once(server, client, shared_file, prune):
     result = client.conversations.pull_standalone(shared_file, prune=prune)
 
-    assert result == {SHORT: "updated", FULL[TWO]: "created"}
-    assert _names(shared_file) == {ONE: SHORT, TWO: FULL[TWO]}
+    pruned = {SHORT: "deleted"} if prune else {}
+    assert result == {FULL[ONE]: "created", FULL[TWO]: "created", **pruned}
+    assert _names(shared_file) == FULL
+    _assert_each_has_its_own(shared_file, ONE, TWO)
+    assert (shared_file / SHORT).exists() is not prune  # like any old name
+
+    server.requested.clear()
+    assert client.conversations.pull_standalone(shared_file, prune=prune) == {
+        FULL[ONE]: "unchanged",
+        FULL[TWO]: "unchanged",
+    }
+    assert server.chat_requests() == []
+
+
+@pytest.mark.parametrize("prune", [False, True])
+@pytest.mark.parametrize("failing", [ONE, TWO])
+def test_telling_two_chats_apart_is_tried_again_if_one_fails(
+    server, client, shared_file, failing, prune
+):
+    server.faults[f"/{failing}?"] = status(500)
+    client.conversations.pull_standalone(shared_file, prune=prune)
+    server.faults.clear()
+
+    client.conversations.pull_standalone(shared_file, prune=prune)
+
+    saved = ONE if failing == TWO else TWO
+    settled = {failing: SHORT, saved: FULL[saved]}
+    assert _names(shared_file) == settled
     _assert_each_has_its_own(shared_file, ONE, TWO)
 
     server.requested.clear()
     client.conversations.pull_standalone(shared_file, prune=prune)
     assert server.chat_requests() == []
+    assert _names(shared_file) == settled
 
 
-@pytest.mark.parametrize("failing", [ONE, TWO])
-def test_telling_two_chats_apart_is_tried_again_if_one_fails(server, client, shared_file, failing):
-    server.faults[f"/{failing}?"] = status(500)
-    client.conversations.pull_standalone(shared_file, prune=True)
+NO_CONTENT = FakeResponse.of({"uuid": TWO, "name": "same", "chat_messages": [message(None)]})
+
+
+@pytest.mark.parametrize("prune", [False, True])
+@pytest.mark.parametrize(
+    "fault", [status(500), status(403), NO_CONTENT], ids=["5xx", "403", "no content"]
+)
+def test_the_only_copy_of_a_chat_that_fails_is_kept_while_told_apart(
+    server, client, shared_file, fault, prune
+):
+    """The file has the words of the second one, and the first one is fetched well."""
+    server.faults[f"/{TWO}?"] = fault
+
+    for _ in range(2):
+        result = client.conversations.pull_standalone(shared_file, prune=prune)
+
+        assert [item.id for item in result.not_saved] == [TWO]
+        assert WORDS[TWO] in (shared_file / SHORT).read_text()
+        assert "deleted" not in result.values()
+        _assert_each_has_its_own(shared_file, ONE, TWO)
+
+
+def test_three_chats_in_one_file_are_told_apart_though_two_fail_at_first(server, client, tmp_path):
+    three = "aaaaaaaa-3"
+    _add_twins(server, ONE, TWO)
+    server.add_chat(three, "same", "words of three")
+    client.conversations.pull_standalone(tmp_path)
+    (tmp_path / FULL[TWO]).replace(tmp_path / SHORT)
+    _share_one_name(tmp_path, SHORT)
+    server.faults.update({f"/{TWO}?": status(500), f"/{three}?": status(500)})
+    client.conversations.pull_standalone(tmp_path, prune=True)
+    assert WORDS[TWO] in (tmp_path / SHORT).read_text()
     server.faults.clear()
 
-    client.conversations.pull_standalone(shared_file, prune=True)
+    client.conversations.pull_standalone(tmp_path, prune=True)
 
-    _assert_each_has_its_own(shared_file, ONE, TWO)
+    _assert_each_has_its_own(tmp_path, ONE, TWO)
+    assert "words of three" in (tmp_path / _names(tmp_path)[three]).read_text()
+    assert not (tmp_path / SHORT).exists()
 
 
 def test_a_file_shared_with_a_chat_that_is_gone_is_not_fetched_every_time(

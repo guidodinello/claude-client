@@ -120,8 +120,9 @@ class _Filenames:
             self._claims[conversation_filename(conv)].add(listed_id(conv))
 
         # Conversations that an older client saved in one file, which has only one of them. All
-        # must be fetched to tell them apart, and then the first one keeps the file. Those no
-        # longer on the web don't count: their entry may never leave the manifest.
+        # must be fetched to tell them apart, and each goes to its full name. None writes the
+        # shared file: it may be the only copy of one that fails. Those no longer on the web
+        # don't count: their entry may never leave the manifest.
         by_filename: dict[str, list[str]] = defaultdict(list)
         on_the_web = {listed_id(conv) for conv in listed}
         for uuid, filename in self._kept.items():
@@ -131,15 +132,15 @@ class _Filenames:
         for uuids in by_filename.values():
             if len(uuids) > 1:
                 self.sharing.update(uuids)
-                for uuid in uuids[1:]:
-                    del self._kept[uuid]
 
     def choose(self, uuid: str, conv: ConversationDetailDict) -> str:
         """The name to save `conv` under. From then on, it's taken."""
         short = conversation_filename(conv)
         full = conversation_filename(conv, full_uuid=True)
         kept = self._kept.get(uuid)
-        if kept in (short, full):
+        if uuid in self.sharing:
+            filename = full
+        elif kept in (short, full):
             filename = kept
         else:
             filename = full if self._claims[short] - {uuid} else short
@@ -520,8 +521,11 @@ class ConversationsResource:
 
         Incremental over the network via a sidecar manifest keyed by conversation uuid: a
         conversation whose remote `updated_at` matches the manifest and whose local file
-        still exists is never re-fetched, and is reported "unchanged". The exception is a
-        file written by an older client that left content out: it's re-fetched once. Pass
+        still exists is never re-fetched, and is reported "unchanged". There are three
+        exceptions: a file written by an older client that left content out, which is
+        re-fetched once; conversations that an older client saved in one file, which are
+        re-fetched to give each its own; and one that failed under force=True or while it
+        shared a file, which is re-fetched until it's saved. Pass
         force=True to bypass the manifest and always re-fetch and rewrite every file (e.g.
         to recover from local edits) — web is the source of truth whenever it changed.
 

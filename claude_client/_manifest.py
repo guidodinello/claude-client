@@ -27,18 +27,19 @@ MANIFEST_NAME = ".claude-pull-manifest.json"
 class ManifestEntry:
     """
     `updated_at` is the remote change token of what's on disk: a date, or a melange version.
-    `None` if claude.ai sent none, so the item is fetched every time. `""` means something
-    else: the pull has no use for one (docs, files, projects), or an image of that
-    conversation failed to download.
+    `None` gets the item fetched by the next run: claude.ai sent no token, or it's a memory
+    file that failed in a forced pull. `""` means something else: the pull has no use for one
+    (docs, files, projects), or an image of that conversation failed to download.
 
     The last two are only used by conversation pulls, and `None` anywhere else.
 
     `attachments` has the paths (relative to the pulled directory) of the images saved for
     that conversation, `()` if it has none.
 
-    `render_version` is the `render.RENDER_VERSION` its markdown was written with. An entry
-    without one, or with a lower one, was written by an older client that left content out,
-    so the conversation is fetched once more.
+    `render_version` is the `render.RENDER_VERSION` its markdown was written with. Without
+    one, or with a lower one, the conversation is fetched by the next run. Either an older
+    client wrote it and left content out, or it's `None` because the conversation failed in a
+    forced pull, or while it shared its file with another one.
 
     Adding a field here makes older clients read the whole manifest as corrupt (see `load`).
     """

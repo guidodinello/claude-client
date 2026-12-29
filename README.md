@@ -291,6 +291,10 @@ project in a folder named after it, with those 8 characters if another project h
 start with the time, so two items created within about a minute can share them. Then the full uuid
 is used. An item that already has a short name keeps it.
 
+An older version may have saved several chats in one file. Each is fetched again, into a file with
+its full uuid. The shared file isn't rewritten: `--prune` deletes it if they were all saved, and one
+that failed keeps it. Of several projects in one folder, the first keeps the folder.
+
 ### What a conversation's Markdown holds
 
 Every message, content block, tool result item, attachment and file is in the `.md`, in full or
