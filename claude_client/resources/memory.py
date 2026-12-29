@@ -120,15 +120,16 @@ class MemoryResource:
 
         Account-wide like `ConversationsResource.pull_standalone` — call on an unscoped
         client. The org level exists because paths are only unique within an org (every
-        org has its own `/profile.md`). Each file's `content` is written verbatim.
+        org has its own `/profile.md`). Each file's `content` is written verbatim, except for
+        half an emoji, which no file can hold: it's written as its escape.
 
         Incremental per org via a manifest keyed by remote path, recording each file's
-        `version`: a file is only read when its version changed or the local copy is
-        missing (or force=True). prune=True deletes local files whose path is gone from
-        a successful listing. An org answering 404 to `melange/list` doesn't have
-        melange: it's logged and skipped, not a failure. But if its manifest shows that
-        it had entries before, it's reported "not_saved" under its org id, and its local
-        files are left alone. Any other listing error propagates.
+        `version`: a file is only read when its version changed, it was listed without one,
+        or the local copy is missing (or force=True). prune=True deletes local files whose
+        path is gone from a successful listing. An org answering 404 to `melange/list`
+        doesn't have melange: it's logged and skipped, not a failure. But if its manifest
+        shows that it had entries before, it's reported "not_saved" under its org id, and
+        its local files are left alone. Any other listing error propagates.
 
         Returns `{"{org_id}{path}": status}`. A file that couldn't be read or written is
         "failed", one with an unsafe remote path "rejected"; both keep any previous local
@@ -203,6 +204,7 @@ class MemoryResource:
                     not force
                     and prev is not None
                     and prev.filename == relpath
+                    and version
                     and prev.updated_at == version
                     and local.exists()
                 ):

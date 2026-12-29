@@ -841,7 +841,7 @@ CONVERSATION_META = [
         "summary": "",
         "model": "claude-sonnet-4-20250514",
         "created_at": "2024-01-01",
-        "updated_at": "2024-01-02",
+        "updated_at": "2024-01-02T11:00:00Z",  # always the same as the detail's (verified live)
         "is_starred": False,
         "is_temporary": False,
         "project_uuid": PROJECT_ID,
@@ -1178,8 +1178,8 @@ def test_conversations_pull_fetch_failure_preserves_entry_for_later_prune(
     assert results["test-chat-conv-uui.md"] == "deleted"
 
 
-def _conv_meta(uuid: str, name: str = "Test Chat", updated_at: str = "2024-01-02") -> dict:
-    return {**CONVERSATION_META[0], "uuid": uuid, "name": name, "updated_at": updated_at}
+def _conv_meta(uuid: str, name: str = "Test Chat") -> dict:
+    return {**CONVERSATION_META[0], "uuid": uuid, "name": name}
 
 
 def _conv_detail(uuid: str, name: str = "Test Chat") -> dict:
@@ -1306,7 +1306,8 @@ def test_conversations_list_standalone_filters_out_project_scoped(mock_req, clie
     standalone_conv = _standalone_conv("standalone-uuid")
     mock_req.get.side_effect = [
         _mock_response(ORGS_RESPONSE),  # org_id
-        _mock_response([project_conv, standalone_conv]),  # chat_conversations, short page
+        _mock_response([project_conv, standalone_conv]),  # chat_conversations
+        _mock_response([]),  # no more
     ]
 
     convs = client.conversations.list_standalone()
@@ -1316,7 +1317,7 @@ def test_conversations_list_standalone_filters_out_project_scoped(mock_req, clie
 
 
 @patch("claude_client._transport.requests")
-def test_conversations_list_standalone_paginates_until_short_page(mock_req, client):
+def test_conversations_list_standalone_paginates_until_an_empty_page(mock_req, client):
     from claude_client.resources.conversations import _STANDALONE_PAGE_LIMIT
 
     full_page = [_standalone_conv(f"c{i}") for i in range(_STANDALONE_PAGE_LIMIT)]
@@ -1325,19 +1326,21 @@ def test_conversations_list_standalone_paginates_until_short_page(mock_req, clie
         _mock_response(ORGS_RESPONSE),
         _mock_response(full_page),
         _mock_response(short_page),
+        _mock_response([]),
     ]
 
     convs = client.conversations.list_standalone()
 
     assert len(convs) == _STANDALONE_PAGE_LIMIT + 1
-    assert mock_req.get.call_count == 3  # org lookup + 2 pages
+    assert mock_req.get.call_count == 4  # org lookup + 3 pages
 
 
 @patch("claude_client._transport.requests")
 def test_conversations_pull_standalone_created(mock_req, client, tmp_path):
     mock_req.get.side_effect = [
         _mock_response(ORGS_RESPONSE),  # chat_capable_org_ids()
-        _mock_response([_standalone_conv("standalone-uuid")]),  # list_standalone, short page
+        _mock_response([_standalone_conv("standalone-uuid")]),  # list_standalone
+        _mock_response([]),  # no more
         _mock_response(_standalone_detail("standalone-uuid")),  # get()
     ]
 
@@ -1355,8 +1358,10 @@ def test_conversations_pull_standalone_multi_org_shares_one_manifest(mock_req, c
     mock_req.get.side_effect = [
         _mock_response([*ORGS_RESPONSE, other_org]),  # chat_capable_org_ids()
         _mock_response([_standalone_conv("conv-a", "Chat A")]),  # org 1: list_standalone
+        _mock_response([]),  # org 1: no more
         _mock_response(_standalone_detail("conv-a", "Chat A")),  # org 1: get()
         _mock_response([_standalone_conv("conv-b", "Chat B")]),  # org 2: list_standalone
+        _mock_response([]),  # org 2: no more
         _mock_response(_standalone_detail("conv-b", "Chat B")),  # org 2: get()
     ]
 
@@ -1379,6 +1384,7 @@ def test_conversations_pull_standalone_multi_org_unpinned_client_does_not_raise(
     mock_req.get.side_effect = [
         _mock_response([*ORGS_RESPONSE, other_org]),
         _mock_response([_standalone_conv("conv-a")]),
+        _mock_response([]),  # org 1: no more
         _mock_response(_standalone_detail("conv-a")),
         _mock_response([]),  # org 2: no standalone chats
     ]
@@ -1395,6 +1401,7 @@ def test_conversations_pull_standalone_prune_deletes_removed_conversation(
     mock_req.get.side_effect = [
         _mock_response(ORGS_RESPONSE),
         _mock_response([_standalone_conv("standalone-uuid")]),
+        _mock_response([]),  # no more
         _mock_response(_standalone_detail("standalone-uuid")),
     ]
     client.conversations.pull_standalone(tmp_path)
@@ -1722,6 +1729,7 @@ def test_conversations_pull_standalone_saves_attachments(mock_req, client, tmp_p
     mock_req.get.side_effect = [
         _mock_response(ORGS_RESPONSE),
         _mock_response([_standalone_conv(CONV_UUID)]),
+        _mock_response([]),  # no more
         _mock_response(detail),
         preview,
     ]

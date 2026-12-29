@@ -108,7 +108,7 @@ def _project_export(args: argparse.Namespace) -> None:
     out = Path(args.output_file)
     if out.is_dir():
         out = out / f"{args.project_id}.md"
-    out.write_text(markdown, encoding="utf-8")
+    out.write_text(printable(markdown), encoding="utf-8")
     print(f"Exported to {out}")
 
 
@@ -259,8 +259,7 @@ def _conversations_list(args: argparse.Namespace) -> None:
 def _conversations_get(args: argparse.Namespace) -> None:
     client = _client(args, args.project_id)
     conv = client.conversations.get(args.conversation_id)
-    content = conversation_to_markdown(conv)
-    print(content)
+    print(printable(conversation_to_markdown(conv)))
 
 
 def _conversations_pull(args: argparse.Namespace) -> None:

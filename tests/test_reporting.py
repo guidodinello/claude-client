@@ -12,6 +12,7 @@ import pytest
 from curl_cffi.requests.exceptions import RequestException, Timeout
 
 from claude_client import AuthError, ClaudeClient, ProjectPullResult, cli
+from claude_client._files import _TEMP_NAME
 from claude_client._manifest import MANIFEST_NAME
 
 from .fake_claude import (
@@ -65,13 +66,10 @@ ITEM_FAILURES = {
     "429": (lambda s: s.faults.update({f"/{BAD}?": status(429)}), "http"),
     "403": (lambda s: s.faults.update({f"/{BAD}?": status(403)}), "forbidden"),
     "malformed json": (lambda s: s.faults.update({f"/{BAD}?": MALFORMED}), "malformed"),
-    "null title": (lambda s: s.conversations[BAD].update(name=None), "malformed"),
-    "null content": (
-        lambda s: s.conversations[BAD]["chat_messages"][0].update(content=None),
-        "malformed",
-    ),
-    "half an emoji": (
-        lambda s: s.conversations[BAD]["chat_messages"][0]["content"][0].update(text=HALF_EMOJI),
+    # Saving it would replace a good copy with an empty chat.
+    "null messages": (lambda s: s.conversations[BAD].update(chat_messages=None), "malformed"),
+    "content of an unknown shape": (
+        lambda s: s.conversations[BAD]["chat_messages"][0].update(content=7),
         "malformed",
     ),
 }
@@ -219,19 +217,28 @@ def test_a_failed_conversation_has_a_status_under_its_file_name(server, client, 
 
 def test_an_untitled_failed_conversation_still_gets_a_name(server, client, tmp_path):
     server.add_chat(BAD, None)
+    server.faults[f"/{BAD}?"] = status(500)
 
     assert client.conversations.pull_standalone(tmp_path) == {"untitled-bad-chat.md": "not_saved"}
 
 
-def test_half_an_emoji_does_not_empty_the_good_copy(server, client, tmp_path):
-    server.add_chat(BAD, "bad", "first version")
-    client.conversations.pull_standalone(tmp_path)
-    before = (tmp_path / BAD_MD).read_bytes()
-    server.add_chat(BAD, "bad", HALF_EMOJI, updated_at="t2")
+def test_half_an_emoji_is_saved_as_its_escape_everywhere(server, client, tmp_path):
+    server.add_project(P)
+    server.projects[P]["description"] = f"project {HALF_EMOJI}"
+    server.add_doc(P, "d1", "notes.md", content=f"doc {HALF_EMOJI}")
+    server.add_chat(GOOD, f"good {HALF_EMOJI}", f"año {HALF_EMOJI}", project=P)
 
-    client.conversations.pull_standalone(tmp_path)
+    result = client.projects.pull_all(tmp_path)
+    again = client.projects.pull_all(tmp_path)
 
-    assert (tmp_path / BAD_MD).read_bytes() == before
+    assert result.not_saved == again.not_saved == []
+    out = tmp_path / "project"
+    assert r"project \ud83d" in (out / "project.md").read_text("utf-8")
+    assert (out / "docs" / "notes.md").read_text("utf-8") == r"doc \ud83d"
+    chat = (out / "conversations" / GOOD_MD).read_text("utf-8")
+    assert r"### good \ud83d" in chat
+    assert r"año \ud83d" in chat
+    assert set(again["Project"].docs.values()) == {"unchanged"}
 
 
 def test_a_local_file_cut_mid_character_is_rewritten(server, client, tmp_path):
@@ -301,6 +308,31 @@ def test_a_failed_image_is_reported_by_its_own_id(server, client, tmp_path, faul
     assert result[f"attachments/{BAD}/img-2-shot.webp"] == "created"
     assert result[BAD_MD] == "created"
     assert _manifest(tmp_path)[BAD]["updated_at"] == ""
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        FakeResponse("<html>sign in</html>", 200, {"content-type": "text/html; charset=utf-8"}),
+        FakeResponse('{"error": 1}', 200, {"content-type": "application/json"}),
+        FakeResponse("", 200, {"content-type": "image/webp"}),
+        FakeResponse("something", 200),
+    ],
+    ids=["html", "json", "empty", "no type"],
+)
+def test_an_answer_that_is_not_an_image_is_a_failed_image(server, client, tmp_path, answer):
+    server.add_chat(BAD, "bad", files=[image("img-1")])
+    server.faults["img-1"] = answer
+
+    first = client.conversations.pull_standalone(tmp_path)
+
+    assert _reported(first) == [("image", "img-1", "malformed")]
+    assert not (tmp_path / "attachments").exists()
+    assert "[Image not downloaded: shot.png]" in (tmp_path / BAD_MD).read_text()
+
+    server.faults.clear()
+    second = client.conversations.pull_standalone(tmp_path)
+    assert second == {f"attachments/{BAD}/img-1-shot.webp": "created", BAD_MD: "updated"}
 
 
 @pytest.mark.parametrize("failure", RUN_FAILURES)
@@ -377,6 +409,88 @@ def test_an_unreadable_local_doc_fails_only_that_doc(server, client, tmp_path):
 
     assert result == {"notes.md": "not_saved", "ok.md": "created"}
     assert _reported(result) == [("doc", "d1", "local_file")]
+    assert {path.name for path in tmp_path.iterdir()} == {"notes.md", "ok.md", MANIFEST_NAME}
+
+
+def test_a_local_file_without_read_permission_is_replaced(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "notes.md", content="new")
+    server.add_chat(GOOD, "good", project=P)
+    client.projects.pull(P, tmp_path)
+    for path in (tmp_path / "docs" / "notes.md", tmp_path / "project.md"):
+        path.write_text("unreadable")
+        path.chmod(0)
+    chat = tmp_path / "conversations" / GOOD_MD
+    chat.chmod(0)
+    server.conversations[GOOD]["updated_at"] = "t2"
+
+    result = client.projects.pull(P, tmp_path)
+
+    assert result.not_saved == []
+    assert (tmp_path / "docs" / "notes.md").read_text() == "new"
+    assert "# Project" in (tmp_path / "project.md").read_text()
+    assert "hello" in chat.read_text()
+
+
+def test_a_rewritten_file_keeps_its_permissions(server, client, tmp_path):
+    server.add_project(P)
+    client.projects.pull(P, tmp_path)
+    (tmp_path / "project.md").chmod(0o600)
+
+    client.projects.pull(P, tmp_path)
+
+    assert (tmp_path / "project.md").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_link_left_where_the_temp_file_goes_is_not_followed(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "notes.md", content="a")
+    outside, out = tmp_path / "outside.txt", tmp_path / "docs"
+    outside.write_text("mine")
+    out.mkdir()
+    (out / _TEMP_NAME).symlink_to(outside)
+
+    assert client.docs.pull(P, out) == {"notes.md": "created"}
+    assert outside.read_text() == "mine"
+    assert not (out / "notes.md").is_symlink()
+
+
+def test_a_disk_that_cannot_be_read_still_stops_the_run(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "notes.md", content="a")
+    client.docs.pull(P, tmp_path)
+
+    with (
+        patch.object(Path, "read_bytes", side_effect=OSError(errno.EIO, "I/O error")),
+        pytest.raises(OSError, match="I/O error"),
+    ):
+        client.docs.pull(P, tmp_path)
+
+
+def test_a_write_cut_short_keeps_the_good_copy(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "notes.md", content="good copy")
+    client.docs.pull(P, tmp_path)
+    server.docs[P][0]["content"] = "new"
+
+    def cut_short(path: Path, data: bytes) -> None:
+        with path.open("wb") as file:
+            file.write(data[:1])
+        _disk_full()
+
+    with patch.object(Path, "write_bytes", cut_short), pytest.raises(OSError, match="No space"):
+        client.docs.pull(P, tmp_path)
+
+    assert (tmp_path / "notes.md").read_text() == "good copy"
+    assert {path.name for path in tmp_path.iterdir()} == {"notes.md", MANIFEST_NAME}
+
+
+def test_a_doc_name_almost_too_long_for_the_disk_is_saved(server, client, tmp_path):
+    server.add_project(P)
+    name = f"{'x' * 252}.md"
+    server.add_doc(P, "d1", name, content="a")
+
+    assert client.docs.pull(P, tmp_path) == {name: "created"}
 
 
 def test_a_local_doc_cut_mid_character_is_rewritten(server, client, tmp_path):
@@ -388,7 +502,7 @@ def test_a_local_doc_cut_mid_character_is_rewritten(server, client, tmp_path):
     assert (tmp_path / "notes.md").read_text() == "ñ"
 
 
-@pytest.mark.parametrize("content", [{}, {"content": HALF_EMOJI}], ids=["missing", "malformed"])
+@pytest.mark.parametrize("content", [{}, {"content": 7}], ids=["missing", "malformed"])
 def test_prune_keeps_the_copy_of_a_doc_pushed_again_that_failed(server, client, tmp_path, content):
     """Pushing a doc again gives it a new uuid under the same name."""
     server.add_project(P)
@@ -414,7 +528,7 @@ def test_prune_keeps_both_names_of_a_doc_whose_rename_failed(server, client, tmp
     server.add_doc(P, "d2", "new.md", content="two")
     client.docs.pull(P, tmp_path)
     server.docs[P].clear()
-    server.add_doc(P, "d1", "new.md", content=HALF_EMOJI)
+    server.add_doc(P, "d1", "new.md", content=7)
 
     result = client.docs.pull(P, tmp_path, prune=True)
 
@@ -516,16 +630,111 @@ def test_an_odd_project_name_does_not_stop_the_account(server, client, tmp_path,
     assert list(result) == ["p1" if name is None else name, "Second"]
 
 
-def test_half_an_emoji_in_the_description_keeps_the_good_project_file(server, client, tmp_path):
-    server.add_project(P)
-    client.projects.pull_all(tmp_path)
-    before = (tmp_path / "project" / "project.md").read_bytes()
-    server.projects[P]["description"] = HALF_EMOJI
+def _full_project(server, uuid: str = P, name: str = "Project") -> None:
+    server.add_project(uuid, name)
+    server.add_doc(uuid, f"{uuid}-doc", "notes.md", content="a doc")
+    server.add_chat(f"{uuid}-chat", "talk", project=uuid)
+    server.add_file(uuid, f"{uuid}-file", "report.pdf")
+
+
+def _saved_names(directory: Path) -> set[str]:
+    return {path.name for path in directory.rglob("*") if path.is_file()} - {MANIFEST_NAME}
+
+
+# What breaks a project's own part -> the cause it is reported with.
+PROJECT_FILE_FAILURES = {
+    "memory 500": (lambda s: s.faults.update({"/memory?": status(500)}), "http"),
+    "memory 403": (lambda s: s.faults.update({"/memory?": status(403)}), "forbidden"),
+    "memory of an odd shape": (
+        lambda s: s.faults.update({"/memory?": FakeResponse.of(None)}),
+        "malformed",
+    ),
+    "controls of an odd shape": (
+        lambda s: s.faults.update({"/memory?": FakeResponse.of({"controls": 7})}),
+        "malformed",
+    ),
+}
+
+
+@pytest.mark.parametrize("failure", PROJECT_FILE_FAILURES)
+def test_a_failed_project_file_does_not_cost_the_rest_of_the_project(
+    server, client, tmp_path, failure
+):
+    break_it, cause = PROJECT_FILE_FAILURES[failure]
+    _full_project(server)
+    break_it(server)
 
     result = client.projects.pull_all(tmp_path)
 
-    assert _reported(result) == [("project", P, "malformed")]
+    project = result["Project"]
+    assert _reported(result) == [("project", P, cause)]
+    assert result.not_saved[0].name == "project.md"
+    assert project.project == {"project.md": "not_saved"}
+    assert _saved_names(tmp_path / "project") == {
+        "notes.md",
+        "talk-p1-chat.md",
+        "p1-file-report.pdf",
+        "index.md",
+    }
+    # The backup only reads these two: without them it would exit 0.
+    assert not project.ok
+    assert project.error is not None
+
+
+def test_a_failed_memory_keeps_the_project_file_and_is_retried(server, client, tmp_path):
+    _full_project(server)
+    client.projects.pull_all(tmp_path)
+    before = (tmp_path / "project" / "project.md").read_bytes()
+    server.projects[P]["description"] = "new words"
+    server.faults["/memory?"] = status(500)
+
+    client.projects.pull_all(tmp_path, prune=True)
     assert (tmp_path / "project" / "project.md").read_bytes() == before
+
+    server.faults.clear()
+    result = client.projects.pull_all(tmp_path)
+    assert result["Project"].ok
+    assert result["Project"].project == {"project.md": "updated"}
+    assert "new words" in (tmp_path / "project" / "project.md").read_text()
+
+
+def test_a_project_with_two_failures_names_both(server, client, tmp_path):
+    _full_project(server)
+    server.faults["/memory?"] = status(500)
+    server.faults["conversations_v2"] = status(403)
+
+    result = client.projects.pull_all(tmp_path)
+
+    assert _reported(result) == [("project", P, "http"), ("project", P, "forbidden")]
+    assert [n.name for n in result.not_saved] == ["project.md", "Project"]
+    assert result["Project"].docs == {"notes.md": "created"}
+
+
+@pytest.mark.parametrize("failure", RUN_FAILURES)
+def test_a_project_file_can_still_stop_the_run(server, client, tmp_path, failure):
+    _full_project(server)
+    server.faults["/memory?"] = RUN_FAILURES[failure]
+
+    with pytest.raises(AuthError):
+        client.projects.pull_all(tmp_path)
+
+
+def test_projects_pull_returns_what_it_saved_when_the_project_file_fails(server, client, tmp_path):
+    _full_project(server)
+    server.faults["/memory?"] = status(500)
+
+    result = client.projects.pull(P, tmp_path)
+
+    assert _reported(result) == [("project", P, "http")]
+    assert result.docs == {"notes.md": "created"}
+
+
+def test_projects_pull_raises_when_the_whole_project_fails(server, client, tmp_path):
+    _full_project(server)
+    server.faults[f"/projects/{P}/docs"] = status(500)
+
+    with pytest.raises(RequestException):
+        client.projects.pull(P, tmp_path)
 
 
 def test_pull_all_says_which_projects_it_deleted(server, client, tmp_path):
@@ -551,7 +760,9 @@ def test_projects_pull_reports_docs_and_conversations(server, client, tmp_path):
 
 def test_a_result_built_by_hand_keeps_working():
     assert ProjectPullResult(ok=True)
-    assert not ProjectPullResult(ok=False, error=RequestException("boom"))
+    failed = ProjectPullResult(ok=False, error=RequestException("boom"), uuid=P, name="Mine")
+    assert not failed
+    assert _reported(failed) == [("project", P, "network")]
 
 
 # --------------------------------------------------------------------------- privacy
@@ -563,13 +774,14 @@ def test_reasons_never_carry_the_token_or_conversation_text(
     caplog.set_level(logging.DEBUG)
     leaky = f"{SECRET} sessionKey={TOKEN}"
     server.add_project(P)
-    server.add_chat("chat-a", "a", f"{leaky} {HALF_EMOJI}", project=P)
+    server.add_chat("chat-a", "a", project=P)
+    server.conversations["chat-a"]["chat_messages"][0]["content"] = leaky
     server.add_chat("chat-b", "b", project=P)
     server.faults["/chat-b?"] = RequestException(leaky)
     server.add_chat("chat-c", "c", project=P)
     server.faults["/chat-c?"] = FakeResponse(f'{{"{leaky}', 200)
     server.add_project("p2", "Second")
-    server.projects["p2"]["description"] = f"{leaky} {HALF_EMOJI}"
+    server.faults["project_uuid=p2"] = RequestException(leaky)
     server.add_project("p3", "Third")
     server.faults["/projects/p3/docs"] = RequestException(leaky)
     server.add_chat("chat-d", "d", project=P, files=[image("img-1")])
@@ -589,7 +801,8 @@ def test_reasons_never_carry_the_token_or_conversation_text(
 
 def test_a_swallowed_error_says_where_it_happened(server, client, tmp_path, caplog):
     caplog.set_level(logging.DEBUG)
-    server.add_chat("chat-a", "a", None)
+    server.add_chat("chat-a", "a")
+    server.conversations["chat-a"]["chat_messages"][0]["content"] = 7
     server.add_chat("chat-b", "b", files=[image("img-1")])
     server.faults["/files/img-1"] = Timeout("slow", 28)
 
@@ -655,6 +868,17 @@ def test_cli_exits_one_and_names_what_was_not_saved(server, tmp_path, monkeypatc
     assert "http" in err or "content missing" in err
 
 
+def test_cli_names_the_project_file_that_failed(server, tmp_path, monkeypatch, capsys):
+    _full_project(server)
+    server.faults["/memory?"] = status(500)
+
+    assert _run_cli(monkeypatch, "project", "pull", P, str(tmp_path)) == 1
+
+    captured = capsys.readouterr()
+    assert "[docs/created] notes.md" in captured.out
+    assert f"project project.md [{P}]: http (500)" in captured.err
+
+
 def test_cli_lists_both_projects_that_share_a_name(server, tmp_path, monkeypatch, capsys):
     server.add_project("p1", "Twin")
     server.add_project("p2", "Twin")
@@ -678,3 +902,16 @@ def test_cli_prints_a_name_that_is_not_valid_text(server, tmp_path, monkeypatch,
     captured = capsys.readouterr()
     assert "Pulled 0 file(s)" in captured.out
     assert r"half \ud83d" in captured.err
+
+
+def test_cli_export_and_get_write_half_an_emoji_as_its_escape(
+    server, tmp_path, monkeypatch, capsys
+):
+    server.add_project(P)
+    server.add_chat(GOOD, "good", f"half {HALF_EMOJI}", project=P)
+
+    assert _run_cli(monkeypatch, "project", "export", P, str(tmp_path / "out.md")) == 0
+    assert _run_cli(monkeypatch, "conversations", "get", P, GOOD) == 0
+
+    assert r"half \ud83d" in (tmp_path / "out.md").read_text("utf-8")
+    assert r"half \ud83d" in capsys.readouterr().out

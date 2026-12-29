@@ -279,11 +279,17 @@ class ProjectSyncResult:
     docs: PullReport
     conversations: PullReport
     files: PullReport = field(default_factory=PullReport)
+    project: PullReport = field(default_factory=PullReport)  # its project.md
 
     @property
     def not_saved(self) -> list[NotSaved]:
-        """Every doc, conversation, image and file that couldn't be saved."""
-        return [*self.docs.not_saved, *self.conversations.not_saved, *self.files.not_saved]
+        """The project.md, and every doc, conversation, image and file, that wasn't saved."""
+        return [
+            *self.project.not_saved,
+            *self.docs.not_saved,
+            *self.conversations.not_saved,
+            *self.files.not_saved,
+        ]
 
     @property
     def unrendered(self) -> list[Unrendered]:
@@ -295,12 +301,14 @@ class ProjectSyncResult:
 class ProjectPullResult:
     """Outcome of one project's pull inside `ProjectsResource.pull_all`.
 
-    `ok` means the project's pull ran to the end, not that everything in it was saved:
-    check `not_saved` for that. Truthy when `ok`, so callers that treat the mapping's
-    values as booleans keep working; `error` carries the exception so callers can make
-    their own retry/backoff decision per project instead of the library absorbing it.
+    `ok` means the project's pull ran to the end and its `project.md` was saved, not that
+    everything in it was: check `not_saved` for that. Truthy when `ok`, so callers that
+    treat the mapping's values as booleans keep working; `error` carries the exception so
+    callers can make their own retry/backoff decision per project instead of the library
+    absorbing it. If both the `project.md` and the pull failed, it's the pull's.
 
-    `docs`, `conversations` and `files` hold whatever was done, even if the pull failed later.
+    `docs`, `conversations` and `files` hold whatever was done, even if the pull failed.
+    `project` is about the project itself: its `project.md`, and its pull if that failed.
     """
 
     ok: bool
@@ -313,18 +321,17 @@ class ProjectPullResult:
     docs: PullReport = field(default_factory=PullReport)
     conversations: PullReport = field(default_factory=PullReport)
     files: PullReport = field(default_factory=PullReport)
+    project: PullReport = field(default_factory=PullReport)
 
     def __bool__(self) -> bool:
         return self.ok
 
     @property
     def not_saved(self) -> list[NotSaved]:
-        """The project itself if its pull failed, then each item in it that wasn't saved."""
-        failed = (
-            []
-            if self.error is None
-            else [NotSaved.from_error(ItemKind.PROJECT, self.uuid, self.name, self.error)]
-        )
+        """The project itself if it failed, then each item in it that wasn't saved."""
+        failed = self.project.not_saved
+        if not failed and self.error is not None:  # a result built by hand
+            failed = [NotSaved.from_error(ItemKind.PROJECT, self.uuid, self.name, self.error)]
         return [
             *failed,
             *self.docs.not_saved,

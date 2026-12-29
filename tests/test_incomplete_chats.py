@@ -15,6 +15,7 @@ from .fake_claude import (
     DEAD_TOKEN,
     IMAGE_BYTES,
     ORG,
+    ROOT_MESSAGE,
     FakeClaude,
     FakeResponse,
     image,
@@ -162,6 +163,64 @@ def test_an_orphan_of_an_unexpected_shape_does_not_cost_the_chat(server, client,
     server.add_chat(CHAT, messages=[message("good"), orphan])
 
     assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "created"}
+
+
+# ------------------------------------------------------------------- when it was updated
+
+
+def _without_date(server, how: str) -> None:
+    for chat in server.conversations.values():
+        if how == "null":
+            chat["updated_at"] = None
+        else:
+            del chat["updated_at"]
+
+
+@pytest.mark.parametrize("how", ["null", "missing"])
+def test_a_chat_without_a_date_is_fetched_every_time_and_costs_nothing_else(
+    server, client, tmp_path, how
+):
+    server.add_chat(CHAT)
+    _without_date(server, how)
+    server.add_chat("chat-2", "gone")
+    client.conversations.pull_standalone(tmp_path)
+
+    # The backup reads an empty date as an image that failed.
+    assert "updated_at" not in _manifest(tmp_path)[CHAT]
+    del server.conversations["chat-2"]
+    server.requested.clear()
+    result = client.conversations.pull_standalone(tmp_path, prune=True)
+
+    assert result == {CHAT_MD: "unchanged", "gone-chat-2.md": "deleted"}
+    assert server.chat_requests() == [CHAT]
+
+
+def test_a_chat_edited_after_it_was_listed_is_not_marked_as_newer_than_its_text(
+    server, client, tmp_path
+):
+    """The listing says "t2", but the text that arrives is still the one from "t1"."""
+    server.add_chat(CHAT, text="old text")
+    stale = FakeResponse.of(server.conversations[CHAT])
+    server.add_chat(CHAT, text="new text", updated_at="t2")
+    server.faults[f"/{CHAT}?"] = stale
+    client.conversations.pull_standalone(tmp_path)
+
+    server.faults.clear()
+    client.conversations.pull_standalone(tmp_path)
+    assert "new text" in (tmp_path / CHAT_MD).read_text()
+
+    server.requested.clear()
+    client.conversations.pull_standalone(tmp_path)
+    assert server.chat_requests() == []
+
+
+def test_a_fetched_chat_without_a_date_takes_the_one_it_was_listed_with(server, client, tmp_path):
+    server.add_chat(CHAT)
+    server.faults[f"/{CHAT}?"] = FakeResponse.of({**server.conversations[CHAT], "updated_at": None})
+
+    client.conversations.pull_standalone(tmp_path)
+
+    assert _manifest(tmp_path)[CHAT]["updated_at"] == "t1"
 
 
 # ------------------------------------------------------------------------------ images
@@ -380,6 +439,94 @@ def test_a_chat_with_a_message_without_content_is_saved(server, client, tmp_path
     assert result == {CHAT_MD: "created"}
     assert _unrendered(result) == [(CHAT, "message", "without_content", 1)]
     assert "**Claude**\nbare\n" in (tmp_path / CHAT_MD).read_text()
+
+
+def test_a_chat_with_null_content_is_saved(server, client, tmp_path):
+    empty = {**message(None), "uuid": "m2", "parent_message_uuid": "m1"}
+    spoken = {**empty, "uuid": "m3", "parent_message_uuid": "m2", "text": "top-level words"}
+    server.add_chat(CHAT, messages=[message("good"), empty, spoken])
+
+    result = client.conversations.pull_standalone(tmp_path)
+
+    assert result == {CHAT_MD: "created"}
+    assert _unrendered(result) == [(CHAT, "message", "without_content", 2)]
+    text = (tmp_path / CHAT_MD).read_text()
+    assert "good" in text
+    assert "[Not shown: message without content]" in text
+    assert "top-level words" in text
+
+
+def _bare(uuid: str = "m1", parent: str = ROOT_MESSAGE, **fields: object) -> dict:
+    return {"uuid": uuid, "sender": "human", "parent_message_uuid": parent, **fields}
+
+
+NOTHING_TO_SHOW = {
+    "null": [_bare(content=None)],
+    "missing": [_bare()],
+    "null and an empty text": [_bare(content=None, text="")],
+    "every message": [_bare(content=None), _bare("m2", "m1", content=None)],
+    "next to an empty message": [message(""), _bare("m2", "m1", content=None)],
+    "with a missing parent": [_bare(parent="gone", content=None)],
+}
+
+
+@pytest.mark.parametrize("case", NOTHING_TO_SHOW)
+def test_a_chat_that_came_with_nothing_to_show_keeps_the_good_copy(server, client, tmp_path, case):
+    server.add_chat(CHAT, text="good copy")
+    client.conversations.pull_standalone(tmp_path)
+    server.add_chat(CHAT, messages=NOTHING_TO_SHOW[case], updated_at="t2")
+
+    result = client.conversations.pull_standalone(tmp_path, prune=True)
+
+    assert result == {CHAT_MD: "not_saved"}
+    assert [(n.id, str(n.cause)) for n in result.not_saved] == [(CHAT, "malformed")]
+    assert result.unrendered == []
+    assert "good copy" in (tmp_path / CHAT_MD).read_text()
+
+    server.add_chat(CHAT, text="back again", updated_at="t2")
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "updated"}
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"content": [{"type": "text", "text": "words"}]},
+        {"content": None, "text": "top-level words"},
+        {"content": None, "files": [{"file_kind": "blob", "file_name": "a.xlsx"}]},
+        {"content": None, "attachments": [{"file_name": "", "extracted_content": "paste"}]},
+        {"content": [{"type": "hologram"}]},
+    ],
+    ids=["content", "top-level text", "file", "paste", "unknown block"],
+)
+def test_a_null_message_does_not_stop_a_chat_that_has_something_to_show(
+    server, client, tmp_path, other
+):
+    """Failing it would keep the chat from ever being updated again."""
+    server.add_chat(CHAT, messages=[_bare(content=None), _bare("m2", "m1", **other)])
+
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "created"}
+
+
+def test_a_chat_of_empty_messages_is_saved_as_before(server, client, tmp_path):
+    server.add_chat(CHAT, messages=[message("")])
+
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "created"}
+
+
+def test_a_chat_with_a_null_title_is_saved_as_untitled(server, client, tmp_path):
+    server.add_chat(CHAT, None)
+
+    assert client.conversations.pull_standalone(tmp_path) == {"untitled-chat-1.md": "created"}
+    assert "### Untitled\n" in (tmp_path / "untitled-chat-1.md").read_text()
+
+    again = client.conversations.pull_standalone(tmp_path, prune=True)
+    assert again == {"untitled-chat-1.md": "unchanged"}
+
+
+def test_a_chat_with_an_empty_title_keeps_its_file_name(server, client, tmp_path):
+    server.add_chat(CHAT, "")
+
+    assert client.conversations.pull_standalone(tmp_path) == {"conversation-chat-1.md": "created"}
 
 
 def test_every_project_level_result_carries_the_report(server, client, tmp_path):

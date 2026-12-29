@@ -29,6 +29,8 @@ from .memory import MemoryResource
 
 logger = get_logger(__name__)
 
+_PROJECT_FILE = "project.md"
+
 
 def _memory_is_frozen(memory_data: MemoryDict) -> bool:
     """True once the project's memory moved to melange, leaving the legacy blob frozen."""
@@ -249,13 +251,17 @@ class ProjectsResource:
         docs: PullReport,
         conversations: PullReport,
         files: PullReport,
-    ) -> None:
+        project_report: PullReport,
+    ) -> Exception | None:
         """
         Worker for `pull` — pulls into an already-open, caller-owned `progress` (see
         `pull_all`, which passes its own `Progress` here so every project's docs/
         conversations tasks render in one shared display instead of each project
         opening its own). Fills the caller's reports, so what was done is known even if
         this raises.
+
+        A project.md that can't be saved doesn't cost the rest of the project: its error is
+        reported, and returned at the end.
         """
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
@@ -265,18 +271,12 @@ class ProjectsResource:
         # Progress parses labels as markup and prints them: a name like "[/x]", or one that
         # isn't valid text, would crash the display and with it the whole run.
         label = escape(printable(name))
-        memory_data = self._memory.get(project_id)
-        meta = ProjectExport(
-            uuid=project_id,
-            name=name,
-            description=project.get("description", ""),
-            instructions=project.get("prompt_template", ""),
-            archived_at=project.get("archived_at"),
-            memory=memory_data.get("memory", ""),
-            memory_frozen=_memory_is_frozen(memory_data),
-            controls=memory_data.get("controls", []),
-        )
-        save_text(out / "project.md", render_project_metadata(meta), force=True)
+        project_file_error: Exception | None = None
+        try:
+            project_report[_PROJECT_FILE] = self._save_project_file(project_id, project, name, out)
+        except Exception as exc:
+            project_report.fail(item_failure(ItemKind.PROJECT, project_id, _PROJECT_FILE, exc))
+            project_file_error = exc
 
         self._docs._pull_worker(
             project_id,
@@ -305,6 +305,27 @@ class ProjectsResource:
             label=f"{label} — files",
             report=files,
         )
+        return project_file_error
+
+    def _save_project_file(
+        self, project_id: str, project: ProjectDict, name: str, out: Path
+    ) -> str:
+        """
+        Write the project.md and return its status. If the memory can't be had, nothing is
+        written: that would erase the memory saved before.
+        """
+        memory_data = self._memory.get(project_id)
+        meta = ProjectExport(
+            uuid=project_id,
+            name=name,
+            description=project.get("description", ""),
+            instructions=project.get("prompt_template", ""),
+            archived_at=project.get("archived_at"),
+            memory=memory_data.get("memory", ""),
+            memory_frozen=_memory_is_frozen(memory_data),
+            controls=memory_data.get("controls", []),
+        )
+        return save_text(out / _PROJECT_FILE, render_project_metadata(meta), force=True)
 
     def pull(
         self,
@@ -328,7 +349,9 @@ class ProjectsResource:
         for is named in files/index.md and listed in the result's `unrendered`.
 
         Returns the output directory path plus a per-file status for each folder; its
-        `not_saved` lists what couldn't be saved, with the reason.
+        `not_saved` lists what couldn't be saved, with the reason. That includes project.md:
+        if it fails (or the memory in it), the rest is still pulled and the old one is kept.
+        Raises if the project's details, or its docs or conversations listing, can't be had.
         """
         result = ProjectSyncResult(Path(output_dir), PullReport(), PullReport())
         with Progress() as progress:
@@ -341,6 +364,7 @@ class ProjectsResource:
                 docs=result.docs,
                 conversations=result.conversations,
                 files=result.files,
+                project_report=result.project,
             )
         return result
 
@@ -359,11 +383,12 @@ class ProjectsResource:
         callers implement their own per-project retry/backoff instead of the library
         absorbing the failure.
 
-        A project that pulled to the end is truthy even if some doc, conversation or file
-        in it failed. The result's `not_saved` lists all of those, across every project. Two
-        projects with the same name share a key in the map, so use `projects` to see each
-        project's own result. An expired token, a Cloudflare block or a full disk isn't
-        about one project: it raises.
+        A project whose project.md was saved and that pulled to the end is truthy even if some
+        doc, conversation or file in it failed. If only its project.md failed, it's falsy but
+        the rest of it was still pulled. The result's `not_saved` lists all of those, across
+        every project. Two projects with the same name share a key in the map, so use
+        `projects` to see each project's own result. An expired token, a Cloudflare block or a
+        full disk isn't about one project: it raises.
 
         Pass prune=True to also delete per-project docs/conversations/files removed on
         the web (via `pull`) and to remove local project directories for projects deleted
@@ -391,9 +416,9 @@ class ProjectsResource:
                 name = _project_name(project, uuid)
                 slug = slugs[uuid]
                 docs, conversations, files = PullReport(), PullReport(), PullReport()
-                error: Exception | None = None
+                project_report = PullReport()
                 try:
-                    resource._pull_worker(
+                    error = resource._pull_worker(
                         uuid,
                         out_root / slug,
                         force=force,
@@ -402,11 +427,11 @@ class ProjectsResource:
                         docs=docs,
                         conversations=conversations,
                         files=files,
+                        project_report=project_report,
                     )
                     entries[uuid] = _manifest.ManifestEntry(filename=slug, updated_at="")
                 except Exception as exc:
-                    failure = item_failure(ItemKind.PROJECT, uuid, name, exc)
-                    logger.warning("Could not save %s", failure)
+                    project_report.fail(item_failure(ItemKind.PROJECT, uuid, name, exc))
                     error = exc
                     # Keep tracking this uuid's directory even on a first-ever failure (its
                     # dir was already created by `pull`'s mkdir), so a later prune run can
@@ -423,6 +448,7 @@ class ProjectsResource:
                     docs=docs,
                     conversations=conversations,
                     files=files,
+                    project=project_report,
                 )
                 results.projects.append(results[name])
                 progress.advance(overall)

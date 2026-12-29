@@ -9,7 +9,7 @@ from pathlib import Path
 from rich.progress import Progress
 
 from .. import _manifest
-from .._files import save_download, save_text, suffix_for
+from .._files import media_type, save_download, save_text, suffix_for
 from .._outcome import (
     ItemKind,
     NotSaved,
@@ -19,6 +19,7 @@ from .._outcome import (
     is_refused_for_good,
     item_failure,
     listed_id,
+    stops_run,
 )
 from .._transport import BASE_URL, CLAUDE_ORIGIN, Transport
 from ..models import (
@@ -50,6 +51,7 @@ _MAX_CONVERSATION_FETCH_WORKERS = 5
 # links stay valid) and the directory is owned by exactly one conversation for pruning.
 ATTACHMENTS_DIR = "attachments"
 _IMAGE_TYPE = "image"
+_IMAGE_MEDIA_PREFIX = "image/"
 
 
 def _attachment_stem(conv_uuid: str, image: ChatFileDict | ToolResultItemDict) -> str:
@@ -74,13 +76,15 @@ def _existing_attachment(out: Path, stem: str) -> str | None:
     return f"{Path(stem).parent.as_posix()}/{match.name}" if match else None
 
 
-def _listed_filename(conv_meta: ConversationDict) -> str:
-    """The name to report a listed conversation under when it was never saved before."""
-    title = conv_meta.get("name")
-    # A null title only gets a stand-in here, to have something to call the failure.
-    return conversation_filename(
-        {**conv_meta, "name": title if isinstance(title, str) else "Untitled"}
-    )
+def _add_page(listed: dict[str, ConversationDict], page: list[ConversationDict]) -> bool:
+    """
+    Add a listing's page to what's listed so far, by uuid. True if it had anything new.
+
+    A conversation updated while the listing is read moves the others, so one can come twice.
+    """
+    known = len(listed)
+    listed.update({listed_id(conv): conv for conv in page})
+    return len(listed) > known
 
 
 @dataclass(slots=True)
@@ -119,16 +123,22 @@ class ConversationsResource:
         return Page(data=raw["data"], pagination=raw["pagination"])
 
     def list(self, project_id: str) -> list[ConversationDict]:
-        """Fetch every conversation in a project, handling pagination internally."""
-        results: list[ConversationDict] = []
+        """
+        Fetch every conversation in a project, handling pagination internally.
+
+        Raises if claude.ai says there are more but sends no new ones: read as the end of
+        the list, that would let a prune delete the ones that weren't seen.
+        """
+        listed: dict[str, ConversationDict] = {}
         offset = 0
         while True:
             page = self._list_page(project_id, limit=_PAGE_LIMIT, offset=offset)
-            results.extend(page.data)
+            has_new = _add_page(listed, page.data)
             if not page.pagination["has_more"]:
-                break
-            offset += _PAGE_LIMIT
-        return results
+                return list(listed.values())
+            if not has_new:
+                raise ValueError("claude.ai listed only some of the project's conversations")
+            offset += len(page.data)
 
     def get(self, conversation_id: str) -> ConversationDetailDict:
         """
@@ -150,7 +160,8 @@ class ConversationsResource:
     ) -> str:
         """
         Download an image's preview and save it as `stem` + an extension from the
-        response's content-type. Returns the saved relative path.
+        response's content-type. Returns the saved relative path. Raises for an answer that
+        isn't an image, like an error page served as a success.
 
         Only the compressed preview is fetched (a webp, verified live): no endpoint for
         the original upload is known.
@@ -158,7 +169,10 @@ class ConversationsResource:
         # Only called for an image that `is_downloadable`: the session cookie goes with this
         # request, so a preview_url that isn't a claude.ai path must never get here.
         resp = self._t.download(CLAUDE_ORIGIN + image["preview_url"])
-        relpath = stem + suffix_for(resp.headers.get("content-type", ""))
+        content_type = resp.headers.get("content-type", "")
+        if not resp.content or not media_type(content_type).startswith(_IMAGE_MEDIA_PREFIX):
+            raise ValueError("claude.ai answered with something that isn't the image")
+        relpath = stem + suffix_for(content_type)
         save_download(out / relpath, resp.content)
         return relpath
 
@@ -249,16 +263,18 @@ class ConversationsResource:
         conversation's images (`_fetch`) — safe without locking because every image
         path is under that conversation's own uuid directory. Everything else (the
         markdown files, `report`/`entries`) is written here, in the calling thread,
-        while futures are drained.
+        while futures are drained. After an error that stops the run, only the few fetches
+        already under way are finished: nothing else is asked for.
 
         A conversation is only skipped when its recorded images are all still on disk
         and its file was written by this version of the renderer: one written by an older
         client is missing content, so it's fetched once more even though it didn't change
-        on the web (`render_version`, see `_manifest.ManifestEntry`). One whose image
-        download failed is recorded with an empty `updated_at`, so the next run
-        re-fetches it and retries the image instead of skipping it as unchanged. A
-        conversation that fails itself keeps its previous entry, or gets none: it must
-        not look like one that is only missing an image.
+        on the web (`render_version`, see `_manifest.ManifestEntry`). One without a date is
+        never skipped. One whose image download failed is recorded with an empty
+        `updated_at`, so the next run re-fetches it and retries the image instead of
+        skipping it as unchanged. A conversation that fails itself keeps its previous
+        entry, or gets none: it must not look like one that is only missing an image. One
+        that comes with nothing to show, because its content is missing, counts as failed.
         """
         previous = _manifest.load(out)
         # uuids confirmed present this run — see docs.py::pull for why this is kept
@@ -272,13 +288,11 @@ class ConversationsResource:
             prior = previous.get(uuid)
             if prior is not None:  # until it's saved below, so a failed one is never pruned
                 entries[uuid] = prior
-            remote_updated_at = conv_meta.get("updated_at", "")
             if (
                 not force
                 and prior is not None
                 and prior.updated_at
-                and remote_updated_at
-                and prior.updated_at == remote_updated_at
+                and prior.updated_at == conv_meta.get("updated_at")
                 and (out / prior.filename).exists()
                 and (prior.render_version or 0) >= RENDER_VERSION
                 and all((out / relpath).exists() for relpath in prior.attachments or ())
@@ -291,11 +305,26 @@ class ConversationsResource:
             return entries, previous
 
         task_id = progress.add_task(label, total=len(to_fetch))
-        with ThreadPoolExecutor(max_workers=_MAX_CONVERSATION_FETCH_WORKERS) as pool:
-            futures = [pool.submit(self._fetch, uuid, out) for uuid, _ in to_fetch]
+        stopped_by: list[Exception] = []
+
+        def fetch(uuid: str) -> _FetchedConversation:
+            # The error is raised below in the order of the list, maybe much later than here,
+            # so the conversations still queued have to know about it on their own.
+            if stopped_by:
+                raise stopped_by[0]
+            try:
+                return self._fetch(uuid, out)
+            except Exception as exc:
+                if stops_run(exc):
+                    stopped_by.append(exc)
+                raise
+
+        pool = ThreadPoolExecutor(max_workers=_MAX_CONVERSATION_FETCH_WORKERS)
+        try:
+            futures = [pool.submit(fetch, uuid) for uuid, _ in to_fetch]
             for (uuid, conv_meta), future in zip(to_fetch, futures, strict=True):
                 prior = previous.get(uuid)
-                known_as = prior.filename if prior else _listed_filename(conv_meta)
+                known_as = prior.filename if prior else conversation_filename(conv_meta)
                 with report.item(ItemKind.CONVERSATION, uuid, known_as):
                     fetched = future.result()
                     for relpath in fetched.downloaded:
@@ -305,10 +334,15 @@ class ConversationsResource:
 
                     filename = conversation_filename(fetched.conv)
                     rendered = render_conversation(fetched.conv, fetched.saved)
+                    if rendered.came_empty:
+                        raise ValueError("claude.ai sent the conversation without its content")
                     report[filename] = save_text(out / filename, rendered.markdown, force=force)
+                    # The chat's own date: it may have been edited since it was listed.
+                    updated_at = fetched.conv.get("updated_at") or conv_meta.get("updated_at")
+                    # Never "" here: that's the mark of a failed image.
                     entries[uuid] = _manifest.ManifestEntry(
                         filename=filename,
-                        updated_at="" if fetched.failed else conv_meta.get("updated_at", ""),
+                        updated_at="" if fetched.failed else updated_at or None,
                         attachments=tuple(sorted(fetched.saved.values())),
                         render_version=RENDER_VERSION,
                     )
@@ -316,6 +350,9 @@ class ConversationsResource:
                     for (part, kind), count in unrendered.items():
                         report.note_unrendered(Unrendered(uuid, filename, part, kind, count))
                 progress.advance(task_id)
+        finally:
+            # An error raised here (a full disk) stops the queue too.
+            pool.shutdown(cancel_futures=True)
 
         return entries, previous
 
@@ -341,7 +378,7 @@ class ConversationsResource:
         """
         to_save = {**previous, **entries}
         if prune:
-            listed = {conv["uuid"]: _listed_filename(conv) for conv in conv_metas}
+            listed = {conv["uuid"]: conversation_filename(conv) for conv in conv_metas}
             for uuid, filename in _manifest.prune_targets(previous, entries, listed):
                 (out / filename).unlink(missing_ok=True)
                 report[filename] = "deleted"
@@ -434,12 +471,15 @@ class ConversationsResource:
         `list()`: `chat_conversations` (no project id) returns every conversation in the
         org, project-scoped and standalone alike, distinguished by `project_uuid` (absent
         for standalone ones) — filtered here to standalone only. Unlike `conversations_v2`,
-        this endpoint returns a flat list with no pagination metadata, so termination is
-        "got fewer than asked for". It also tolerates a much larger page size than
+        this endpoint returns a flat list with no pagination metadata, so the list ends at
+        the first page with nothing new. A short page doesn't prove it: the server may cap
+        pages below what was asked for. If that page is a full one, the server is ignoring
+        the offset, so this raises: read as the end, a prune would delete the ones that
+        weren't seen. It also tolerates a much larger page size than
         `conversations_v2`'s de facto 30 (verified: 200 and even 1000 both work), which
         matters once an account has 1000+ conversations.
         """
-        results: list[ConversationDict] = []
+        listed: dict[str, ConversationDict] = {}
         offset = 0
         while True:
             resp = self._t.get(
@@ -447,11 +487,12 @@ class ConversationsResource:
                 f"?limit={_STANDALONE_PAGE_LIMIT}&offset={offset}"
             )
             page = resp.json()
-            results.extend(c for c in page if not c.get("project_uuid"))
-            if len(page) < _STANDALONE_PAGE_LIMIT:
-                break
-            offset += _STANDALONE_PAGE_LIMIT
-        return results
+            # Every conversation counts here: a page may have only ones that are in projects.
+            if not _add_page(listed, page):
+                if len(page) >= _STANDALONE_PAGE_LIMIT:
+                    raise ValueError("claude.ai listed only some of the conversations")
+                return [conv for conv in listed.values() if not conv.get("project_uuid")]
+            offset += len(page)
 
     def pull_standalone(
         self, out_dir: str | Path, *, force: bool = False, prune: bool = False
