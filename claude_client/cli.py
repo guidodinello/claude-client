@@ -8,11 +8,11 @@ from pathlib import Path
 
 from logger import init_logging
 
-from ._outcome import SAVED_STATUSES, NotSaved, printable
+from ._outcome import SAVED_STATUSES, PullReport, printable
 from .client import ClaudeClient
 from .exceptions import AuthError, NotFoundError, UploadError
 from .migrate import migrate_project
-from .models import is_archived
+from .models import AccountPullResult, ProjectSyncResult, is_archived
 from .render import conversation_to_markdown
 
 _PROJECT_URL_RE = re.compile(r"([0-9a-f-]{36})/?$", re.IGNORECASE)
@@ -62,14 +62,20 @@ def _count_saved(results: dict[str, str], suffix: str = "") -> int:
     )
 
 
-def _exit_if_not_saved(not_saved: list[NotSaved]) -> None:
-    """End a pull command: list what it couldn't save, if anything, and exit 1."""
-    if not not_saved:
-        return
-    print(f"{len(not_saved)} item(s) not saved:", file=sys.stderr)
-    for item in not_saved:
-        print(f"  {item}", file=sys.stderr)
-    sys.exit(1)
+def _report_gaps(result: PullReport | ProjectSyncResult | AccountPullResult) -> None:
+    """
+    End a pull command: list what isn't fully in the files, and exit 1 if anything wasn't
+    saved. A conversation saved with a mark in place of some content isn't a failure.
+    """
+    if result.unrendered:
+        print("Saved, but with something missing:", file=sys.stderr)
+        for item in result.unrendered:
+            print(f"  {item}", file=sys.stderr)
+    if result.not_saved:
+        print(f"{len(result.not_saved)} item(s) not saved:", file=sys.stderr)
+        for item in result.not_saved:
+            print(f"  {item}", file=sys.stderr)
+        sys.exit(1)
 
 
 # ------------------------------------------------------------------- project
@@ -114,7 +120,7 @@ def _project_pull(args: argparse.Namespace) -> None:
     _print_pull_results(result.docs, "docs")
     _print_pull_results(result.conversations, "conversations")
     print(f"Pulled to {result.path}/")
-    _exit_if_not_saved(result.not_saved)
+    _report_gaps(result)
 
 
 def _project_migrate(args: argparse.Namespace) -> None:
@@ -201,7 +207,7 @@ def _docs_pull(args: argparse.Namespace) -> None:
     results = client.docs.pull(args.project_id, args.local_dir, force=args.force, prune=args.prune)
     _print_pull_results(results)
     print(f"Pulled {_count_saved(results)} file(s).")
-    _exit_if_not_saved(results.not_saved)
+    _report_gaps(results)
 
 
 # --------------------------------------------------------------------- account
@@ -214,7 +220,7 @@ def _account_pull(args: argparse.Namespace) -> None:
         print(printable(f"  [{'ok' if project.ok else 'FAILED'}] {project.name}"))
     succeeded = sum(project.ok for project in results.projects)
     print(f"Pulled {succeeded}/{len(results.projects)} project(s) to {args.output_dir}/")
-    _exit_if_not_saved(results.not_saved)
+    _report_gaps(results)
 
 
 def _account_pull_conversations(args: argparse.Namespace) -> None:
@@ -225,7 +231,7 @@ def _account_pull_conversations(args: argparse.Namespace) -> None:
     _print_pull_results(results, "conversations")
     # results also carries attachment paths (attachments/...); count only conversations
     print(f"Pulled {_count_saved(results, '.md')} conversation(s) to {args.output_dir}/")
-    _exit_if_not_saved(results.not_saved)
+    _report_gaps(results)
 
 
 def _account_pull_memory(args: argparse.Namespace) -> None:
@@ -233,7 +239,7 @@ def _account_pull_memory(args: argparse.Namespace) -> None:
     results = client.memory.pull(args.output_dir, force=args.force, prune=args.prune)
     _print_pull_results(results, "memory")
     print(f"Pulled {_count_saved(results)} memory file(s) to {args.output_dir}/")
-    _exit_if_not_saved(results.not_saved)
+    _report_gaps(results)
 
 
 # --------------------------------------------------------------- conversations
@@ -263,7 +269,7 @@ def _conversations_pull(args: argparse.Namespace) -> None:
     )
     _print_pull_results(results)
     print(f"Pulled {_count_saved(results)} file(s).")
-    _exit_if_not_saved(results.not_saved)
+    _report_gaps(results)
 
 
 # ---------------------------------------------------------------- arg parsing

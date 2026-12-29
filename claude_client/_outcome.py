@@ -49,6 +49,17 @@ class FailureCause(StrEnum):
     LISTING_GONE = "listing_gone"
 
 
+class UnrenderedPart(StrEnum):
+    """The kinds of thing in a conversation that can be left out of its markdown."""
+
+    BLOCK = "block"
+    RESULT_ITEM = "tool result item"
+    ATTACHMENT = "attachment"
+    FILE = "file"
+    IMAGE = "image"
+    MESSAGE = "message"
+
+
 def stops_run(exc: Exception) -> bool:
     """
     True if `exc` must stop the whole run; False if it only costs the item at hand.
@@ -62,6 +73,16 @@ def stops_run(exc: Exception) -> bool:
     if isinstance(exc, OSError) and not isinstance(exc, RequestException):
         return exc.errno in _UNUSABLE_DISK
     return isinstance(exc, (AuthError, MemoryError))
+
+
+def is_refused_for_good(exc: Exception) -> bool:
+    """True if asking again won't help: claude.ai says the item is forbidden or gone."""
+    if isinstance(exc, ForbiddenError):
+        return True
+    return isinstance(exc, RequestException) and getattr(exc.response, "status_code", None) in (
+        HTTPStatus.NOT_FOUND,
+        HTTPStatus.GONE,
+    )
 
 
 def _describe(exc: Exception) -> tuple[FailureCause, str]:
@@ -120,6 +141,38 @@ class NotSaved:
         return printable(f"{self.kind} {item}: {self.reason}")
 
 
+@dataclass(frozen=True, slots=True)
+class Unrendered:
+    """
+    Parts of one saved conversation that its markdown doesn't show as they are.
+
+    The conversation itself was saved, and the markdown has a mark for each part. One of
+    these stands for every part of the same kind and type: `count` says how many.
+
+    `name` is the conversation's key in the pull's results. `type` is what claude.ai calls
+    the part, or "unknown" if that isn't a plain name.
+    """
+
+    conversation_id: str
+    name: str
+    part: UnrenderedPart
+    type: str
+    count: int
+
+    @property
+    def reason(self) -> str:
+        """Short and safe to log: never carries any content."""
+        match self.part:
+            case UnrenderedPart.MESSAGE:
+                return f"{self.count} message(s) with a missing parent, shown at the end"
+            case UnrenderedPart.IMAGE:
+                return f"{self.count} image(s) claude.ai has no preview of"
+        return f'{self.count} {self.part}(s) of type "{self.type}" not shown'
+
+    def __str__(self) -> str:
+        return printable(f"{self.name} [{self.conversation_id}]: {self.reason}")
+
+
 def item_failure(kind: ItemKind, id: str, name: str, exc: Exception) -> NotSaved:
     """
     Turn an error into one item's failure, or raise it again if it stops the run.
@@ -141,16 +194,24 @@ class PullReport(dict[str, str]):
 
     `not_saved` is the complete list, by remote id. Two items can share a name, and then
     the dict only shows the last one.
+
+    `unrendered` lists what was left out of conversations that were saved. It's filled by
+    the run that renders the conversation, not by later ones that skip it as unchanged.
     """
 
     def __init__(self) -> None:
         super().__init__()
         self.not_saved: list[NotSaved] = []
+        self.unrendered: list[Unrendered] = []
 
     def fail(self, item: NotSaved, *, status: str = NOT_SAVED) -> None:
         logger.warning("Could not save %s", item)
         self[item.name] = status
         self.not_saved.append(item)
+
+    def note_unrendered(self, item: Unrendered) -> None:
+        logger.warning("Saved with something missing: %s", item)
+        self.unrendered.append(item)
 
     @contextmanager
     def item(

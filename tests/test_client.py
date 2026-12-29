@@ -1475,7 +1475,7 @@ def test_conversations_pull_saves_image_and_links_it_inline(mock_req, client, tm
 
 
 @patch("claude_client._transport.requests")
-def test_conversations_pull_skips_blob_files(mock_req, client, tmp_path):
+def test_conversations_pull_names_blob_files_without_downloading_them(mock_req, client, tmp_path):
     blob = {"file_kind": "blob", "file_uuid": "blob-uuid", "file_name": "notes.txt"}
     dispatch, preview_urls = _attachment_dispatch(_detail_with_files([blob]))
     mock_req.get.side_effect = dispatch
@@ -1484,7 +1484,7 @@ def test_conversations_pull_skips_blob_files(mock_req, client, tmp_path):
 
     assert preview_urls == []
     assert not (tmp_path / "attachments").exists()
-    assert "notes.txt" not in (tmp_path / CONV_MD).read_text()
+    assert "Hello\n\n[File not downloaded: notes.txt]\n" in (tmp_path / CONV_MD).read_text()
 
 
 @patch("claude_client._transport.requests")
@@ -1730,12 +1730,6 @@ def test_conversations_pull_standalone_saves_attachments(mock_req, client, tmp_p
 
     assert results[IMAGE_RELPATH] == "created"
     assert (tmp_path / IMAGE_RELPATH).read_bytes() == IMAGE_BYTES
-
-
-def test_conversation_to_markdown_without_attachment_map_omits_images():
-    md = conversation_to_markdown(_detail_with_files([_image_file()]))
-
-    assert md == conversation_to_markdown(CONVERSATION_DETAIL)
 
 
 def test_conversation_to_markdown_renders_image_only_message():

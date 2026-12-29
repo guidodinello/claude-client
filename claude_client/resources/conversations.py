@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import mimetypes
 import shutil
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,10 +11,34 @@ from rich.progress import Progress
 
 from .. import _manifest
 from .._files import save_text
-from .._outcome import ItemKind, NotSaved, PullReport, item_failure, listed_id
+from .._outcome import (
+    ItemKind,
+    NotSaved,
+    PullReport,
+    Unrendered,
+    UnrenderedPart,
+    is_refused_for_good,
+    item_failure,
+    listed_id,
+)
 from .._transport import BASE_URL, Transport
-from ..models import ChatFileDict, ConversationDetailDict, ConversationDict, Page
-from ..render import conversation_filename, conversation_to_markdown, message_images, slugify
+from ..models import (
+    ChatFileDict,
+    ConversationDetailDict,
+    ConversationDict,
+    Page,
+    ToolResultItemDict,
+)
+from ..render import (
+    RENDER_VERSION,
+    UnrenderedCounts,
+    conversation_filename,
+    is_downloadable,
+    render_conversation,
+    slugify,
+    tool_images,
+    uploaded_images,
+)
 
 _PAGE_LIMIT = 30
 _STANDALONE_PAGE_LIMIT = 200  # this endpoint tolerates far larger pages than conversations_v2
@@ -29,9 +54,10 @@ _CLAUDE_ORIGIN = "https://claude.ai"
 # links stay valid) and the directory is owned by exactly one conversation for pruning.
 ATTACHMENTS_DIR = "attachments"
 _UNKNOWN_IMAGE_SUFFIX = ".bin"
+_IMAGE_TYPE = "image"
 
 
-def _attachment_stem(conv_uuid: str, image: ChatFileDict) -> str:
+def _attachment_stem(conv_uuid: str, image: ChatFileDict | ToolResultItemDict) -> str:
     """
     Relative path (to the pulled dir) of a saved image, minus its extension.
 
@@ -39,7 +65,8 @@ def _attachment_stem(conv_uuid: str, image: ChatFileDict) -> str:
     timestamp bucket, not an id — two images uploaded close together share it, and with
     the same name would collide and the second be skipped as "already on disk".
     """
-    name = slugify(Path(image.get("file_name", "")).stem, fallback="image")
+    # An image inside a tool result has no name.
+    name = slugify(Path(image.get("file_name") or "").stem, fallback="image")
     return f"{ATTACHMENTS_DIR}/{conv_uuid}/{image['file_uuid']}-{name}"
 
 
@@ -69,6 +96,8 @@ class _FetchedConversation:
     saved: dict[str, str] = field(default_factory=dict)  # file_uuid -> relpath on disk
     downloaded: list[str] = field(default_factory=list)  # relpaths written this run
     failed: list[NotSaved] = field(default_factory=list)  # images, named by their stem
+    # Images there is no point in asking for again.
+    unrendered: UnrenderedCounts = field(default_factory=Counter)
 
 
 class ConversationsResource:
@@ -121,7 +150,9 @@ class ConversationsResource:
         )
         return resp.json()
 
-    def _download_attachment(self, image: ChatFileDict, out: Path, stem: str) -> str:
+    def _download_attachment(
+        self, image: ChatFileDict | ToolResultItemDict, out: Path, stem: str
+    ) -> str:
         """
         Download an image's preview and save it as `stem` + an extension from the
         response's content-type. Returns the saved relative path.
@@ -130,8 +161,9 @@ class ConversationsResource:
         the original upload is known. Written via a temp file then renamed, so "file
         exists" reliably means "fully downloaded" for the incremental check.
         """
-        # `message_images` only yields images that have a preview_url.
-        resp = self._t.download(_CLAUDE_ORIGIN + image.get("preview_url", ""))
+        # Only called for an image that `is_downloadable`: the session cookie goes with this
+        # request, so a preview_url that isn't a claude.ai path must never get here.
+        resp = self._t.download(_CLAUDE_ORIGIN + image["preview_url"])
         content_type = resp.headers.get("content-type", "").split(";")[0].strip()
         relpath = stem + (mimetypes.guess_extension(content_type) or _UNKNOWN_IMAGE_SUFFIX)
         dest = out / relpath
@@ -148,26 +180,49 @@ class ConversationsResource:
         Runs in a pool worker. A failed image download is recorded in `failed` rather
         than raised, so one bad image never costs the whole conversation; only a failure
         of the conversation itself, or one that stops the run, propagates.
+
+        An image that can't be had at all is counted in `unrendered` instead, so it isn't
+        asked for on every run: one without a usable preview, or one inside a tool result
+        that claude.ai refuses for good. An uploaded image that is refused still counts as
+        failed.
         """
         fetched = _FetchedConversation(self.get(conversation_id))
-        for msg in fetched.conv.get("chat_messages", []):
-            for image in message_images(msg):
-                file_uuid = image["file_uuid"]
-                if file_uuid in fetched.saved:
+        messages = fetched.conv.get("chat_messages", [])
+        # Uploads first: they have a name to save the file under, and a tool can return
+        # the same image.
+        images = [
+            *((image, True) for msg in messages for image in uploaded_images(msg)),
+            *((image, False) for msg in messages for image in tool_images(msg)),
+        ]
+        tried: set[str] = set()
+        for image, uploaded in images:
+            file_uuid = image.get("file_uuid")
+            if not is_downloadable(image) or file_uuid in tried:
+                continue
+            tried.add(file_uuid)
+            stem = f"{ATTACHMENTS_DIR}/{conversation_id}/{file_uuid}"
+            try:
+                stem = _attachment_stem(conversation_id, image)
+                existing = _existing_attachment(out, stem)
+                if existing:
+                    fetched.saved[file_uuid] = existing
                     continue
-                stem = f"{ATTACHMENTS_DIR}/{conversation_id}/{file_uuid}"
-                try:
-                    stem = _attachment_stem(conversation_id, image)
-                    existing = _existing_attachment(out, stem)
-                    if existing:
-                        fetched.saved[file_uuid] = existing
-                        continue
-                    relpath = self._download_attachment(image, out, stem)
-                except Exception as exc:
-                    fetched.failed.append(item_failure(ItemKind.IMAGE, file_uuid, stem, exc))
-                    continue
-                fetched.saved[file_uuid] = relpath
-                fetched.downloaded.append(relpath)
+                relpath = self._download_attachment(image, out, stem)
+            except Exception as exc:
+                failure = item_failure(ItemKind.IMAGE, file_uuid, stem, exc)
+                if not uploaded and is_refused_for_good(exc):
+                    fetched.unrendered[UnrenderedPart.IMAGE, _IMAGE_TYPE] += 1
+                else:
+                    fetched.failed.append(failure)
+                continue
+            fetched.saved[file_uuid] = relpath
+            fetched.downloaded.append(relpath)
+        for image, _ in images:
+            file_uuid = image.get("file_uuid")
+            # The same image may have been listed with a usable preview somewhere else.
+            was_tried = isinstance(file_uuid, str) and file_uuid in tried
+            if not is_downloadable(image) and not was_tried:
+                fetched.unrendered[UnrenderedPart.IMAGE, _IMAGE_TYPE] += 1
         return fetched
 
     def _pull_conversations(
@@ -208,8 +263,9 @@ class ConversationsResource:
         while futures are drained.
 
         A conversation is only skipped when its recorded images are all still on disk
-        and it was scanned for images at all (`attachments is not None` — entries
-        written before image backup existed are re-fetched once). One whose image
+        and its file was written by this version of the renderer: one written by an older
+        client is missing content, so it's fetched once more even though it didn't change
+        on the web (`render_version`, see `_manifest.ManifestEntry`). One whose image
         download failed is recorded with an empty `updated_at`, so the next run
         re-fetches it and retries the image instead of skipping it as unchanged. A
         conversation that fails itself keeps its previous entry, or gets none: it must
@@ -235,8 +291,8 @@ class ConversationsResource:
                 and remote_updated_at
                 and prior.updated_at == remote_updated_at
                 and (out / prior.filename).exists()
-                and prior.attachments is not None
-                and all((out / relpath).exists() for relpath in prior.attachments)
+                and (prior.render_version or 0) >= RENDER_VERSION
+                and all((out / relpath).exists() for relpath in prior.attachments or ())
             ):
                 report[prior.filename] = "unchanged"
                 continue
@@ -259,13 +315,17 @@ class ConversationsResource:
                         report.fail(failure, status="failed")
 
                     filename = conversation_filename(fetched.conv)
-                    content = conversation_to_markdown(fetched.conv, fetched.saved)
-                    report[filename] = save_text(out / filename, content, force=force)
+                    rendered = render_conversation(fetched.conv, fetched.saved)
+                    report[filename] = save_text(out / filename, rendered.markdown, force=force)
                     entries[uuid] = _manifest.ManifestEntry(
                         filename=filename,
                         updated_at="" if fetched.failed else conv_meta.get("updated_at", ""),
                         attachments=tuple(sorted(fetched.saved.values())),
+                        render_version=RENDER_VERSION,
                     )
+                    unrendered = rendered.unrendered + fetched.unrendered
+                    for (part, kind), count in unrendered.items():
+                        report.note_unrendered(Unrendered(uuid, filename, part, kind, count))
                 progress.advance(task_id)
 
         return entries, previous
@@ -338,25 +398,27 @@ class ConversationsResource:
         """
         Pull conversations from the web project into a local directory as markdown files.
 
-        Images uploaded to a conversation are saved under
-        `attachments/<conversation_uuid>/` and linked inline at the message they were
-        attached to. An image already on disk is never re-downloaded. A failed image
+        Images uploaded to a conversation, or returned by a tool in it, are saved under
+        `attachments/<conversation_uuid>/` and linked inline at the message or tool result
+        they belong to. An image already on disk is never re-downloaded. A failed image
         download is logged and reported "failed" under its path (without extension), and
         the conversation is still saved. The exception is an error that stops the run (an
         expired token, a Cloudflare block, an unusable disk): like anywhere else, it raises.
 
         Incremental over the network via a sidecar manifest keyed by conversation uuid: a
         conversation whose remote `updated_at` matches the manifest and whose local file
-        still exists is never re-fetched, and is reported "unchanged". Pass force=True to
-        bypass the manifest and always re-fetch and rewrite every file (e.g. to recover
-        from local edits) — web is the source of truth whenever it changed.
+        still exists is never re-fetched, and is reported "unchanged". The exception is a
+        file written by an older client that left content out: it's re-fetched once. Pass
+        force=True to bypass the manifest and always re-fetch and rewrite every file (e.g.
+        to recover from local edits) — web is the source of truth whenever it changed.
 
         Pass prune=True to delete local files (and attachments) for conversations removed
         on the web (reported "deleted"); default is off so ad-hoc pulls never delete
         anything. Returns a dict mapping each filename to "created", "updated",
         "unchanged", "deleted", "not_saved" (the conversation couldn't be fetched,
         rendered or written; any previous local copy is kept), or (attachments only)
-        "failed". Its `not_saved` list has the reason for the last two.
+        "failed". Its `not_saved` list has the reason for the last two, and its
+        `unrendered` list what was left out of the conversations that were saved.
         """
         report = PullReport()
         with Progress() as progress:

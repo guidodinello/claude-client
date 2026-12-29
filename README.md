@@ -13,7 +13,8 @@ Python client for the Claude.ai web API — manage projects, sync files, and exp
 - Export a full project to a single Markdown file (title, description, instructions, memory, docs, conversations)
 - Pull a full project to a local directory (project.md, docs/, conversations/) — incremental by default, `--force` to always rewrite, `--prune` to delete local files/dirs removed on the web
 - Know what a pull could not save: every pull reports each item, with a reason for the ones that failed, and one bad item never stops the rest
-- Back up images uploaded to conversations alongside them (`conversations/attachments/<conversation-uuid>/`), linked inline in the conversation's Markdown — only a compressed webp preview is available, not the original upload
+- Back up images uploaded to conversations, or returned by a tool in them, alongside them (`conversations/attachments/<conversation-uuid>/`), linked inline in the conversation's Markdown — only a compressed webp preview is available, not the original upload
+- Never lose content without a mark: long pasted texts are in the Markdown in full, and anything that can't be shown leaves a visible placeholder (see [What a conversation's Markdown holds](#what-a-conversations-markdown-holds))
 - Migrate a project's docs, conversations, and memory to another project — even across accounts/orgs
 - Back up melange memory (the per-entry project/profile memory) as a file tree per org
 - Run a Projects/Cowork scheduled task on demand (the "Ejecutar ahora" button)
@@ -50,7 +51,8 @@ verb per resource, always skipping unchanged files unless you pass `--force`. A 
 manifest (`.claude-pull-manifest.json`) tracks what was pulled, keyed by remote uuid; pass
 `--prune` to also delete local files/directories whose remote item no longer exists (off by
 default, so ad-hoc pulls never delete anything). Conversations skip the network fetch entirely
-when the manifest shows nothing changed; docs get their content for free from the same list
+when the manifest shows nothing changed (except once after an upgrade that renders them better, see
+[Upgrading](#upgrading-an-existing-mirror)); docs get their content for free from the same list
 call that finds them (no separate per-doc fetch), so they're incremental by content match with
 no extra round-trip, and still support pruning.
 
@@ -158,7 +160,7 @@ conv = client.conversations.get(conversation_id)
 # pull manifest is never re-fetched. force=True bypasses that; prune=True deletes local
 # files for conversations removed on the web.
 client.conversations.pull(project_id, "./local-convos/")
-# Uploaded images are saved to ./local-convos/attachments/<conversation_uuid>/
+# Images, uploaded or returned by a tool, are saved to ./local-convos/attachments/<conversation_uuid>/
 # <file_uuid>-<name>.webp (the web app's compressed preview; no endpoint for the
 # original upload is known) and linked inline at their message. An image already on disk
 # is never re-downloaded; a failed download is reported "failed" and retried next run.
@@ -198,6 +200,10 @@ for project in results.projects:
 # ok and still have a conversation in here.
 for item in results.not_saved:
     print(item.kind, item.id, item.name, item.cause, item.reason)
+
+# What was left out of the chats that were saved? See "What a conversation's Markdown holds".
+for item in results.unrendered:
+    print(item.conversation_id, item.name, item.part, item.type, item.count)
 
 # Scheduled tasks (Claude Projects/Cowork "Programadas" tab, id from
 # claude.ai/scheduled-task/trig_...) — NOT Claude Code Routines, a separate product
@@ -240,10 +246,50 @@ Some errors aren't about one item, so they raise instead: an invalid or expired 
 Cloudflare block, an unusable disk (full, read-only) and a failed listing. Any other 403 from
 claude.ai only costs the item it was for.
 
+A tool-result image that claude.ai refuses for good (403, 404, 410) or has no preview of is not
+a failure: it gets a placeholder and goes in `unrendered`, and isn't asked for again.
+
 A project can also fail as a whole: if its details, its memory (`/memory`), its `project.md`,
 or its docs or conversations listing fails, what comes after that in the project isn't
 pulled. In `pull_all` that project gets `ok=False` and the others go on; `project pull` and
 `projects.pull` raise.
+
+### What a conversation's Markdown holds
+
+Every message, content block, tool result item, attachment and file is in the `.md`, in full or
+as a placeholder:
+
+| In the chat | In the `.md` |
+|---|---|
+| Long pasted text | `[Pasted text]` (or `[Attachment: name]`), then all of it in a code fence, before the typed text |
+| Image | A link to the saved file, or `[Image not downloaded: name]` |
+| Any other uploaded file, or a file a tool made | `[File not downloaded: name]` |
+| Link in a tool result | `- [title](url)`, never fetched |
+| Thinking without its text | Its summary, or `[Thinking: no text provided]` |
+| A part of a type this client doesn't know | `[Not shown: block of type "x"]` |
+| A message whose parent is missing | In full, in a last section |
+
+The last two, and images that can't be had, are also in the pull result's `unrendered` list: one
+entry per conversation, part and type, with a count. The conversation itself is saved, so it
+keeps its `created` / `updated` status and isn't in `not_saved`. The CLI lists them on stderr and
+still exits 0. They're reported by the run that renders the conversation, not on every run; the
+placeholder is the lasting record.
+
+`project export`, `conversations get` and `project migrate` write the same Markdown. They save
+no images, so each one shows as `[Image not downloaded: name]`, and they have no report. An
+unknown *field* inside a part of a known type isn't noticed.
+
+### Upgrading an existing mirror
+
+Conversations pulled by a version that left content out are fetched again **once**, on the first
+pull after upgrading, though they didn't change on the web. No `--force` is needed. Only files
+that gain content are rewritten (and any you edited by hand, as with `--force`), none is renamed,
+and one that fails is tried again next time.
+Each conversation's manifest entry records it (`render_version`).
+
+**Don't run an older version on that mirror afterwards.** It doesn't know the new manifest field,
+so it sets the manifest aside as corrupt, fetches everything again and writes the Markdown
+without the new content. Upgrading again repairs it.
 
 ## Development
 

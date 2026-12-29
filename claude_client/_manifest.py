@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from logger import get_logger
@@ -23,16 +23,22 @@ MANIFEST_NAME = ".claude-pull-manifest.json"
 @dataclass(frozen=True, slots=True)
 class ManifestEntry:
     """
-    `attachments` is only used by conversation pulls: the paths (relative to the pulled
-    directory) of the image attachments saved for that conversation. `None` means "never
-    scanned for attachments" (an entry written before attachments were supported, or a
-    docs/projects entry) — distinct from `()`, "scanned, has none" — so a conversation
-    pulled by an older client is re-fetched once to back up its images.
+    The last two are only used by conversation pulls, and `None` anywhere else.
+
+    `attachments` has the paths (relative to the pulled directory) of the images saved for
+    that conversation, `()` if it has none.
+
+    `render_version` is the `render.RENDER_VERSION` its markdown was written with. An entry
+    without one, or with a lower one, was written by an older client that left content out,
+    so the conversation is fetched once more.
+
+    Adding a field here makes older clients read the whole manifest as corrupt (see `load`).
     """
 
     filename: str
     updated_at: str
     attachments: tuple[str, ...] | None = None
+    render_version: int | None = None
 
 
 def load(directory: Path) -> dict[str, ManifestEntry]:
@@ -59,12 +65,12 @@ def _entry_from_json(raw: dict) -> ManifestEntry:
     entry = ManifestEntry(**raw)
     if entry.attachments is None:
         return entry
-    return ManifestEntry(entry.filename, entry.updated_at, tuple(entry.attachments))
+    return replace(entry, attachments=tuple(entry.attachments))
 
 
 def _entry_to_json(entry: ManifestEntry) -> dict:
-    # Omit an unset `attachments` so docs/projects manifests stay byte-identical to
-    # what they were before the field existed (they're committed in git-versioned backups).
+    # Omit unset fields so docs/projects manifests stay byte-identical to what they were
+    # before those fields existed (they're committed in git-versioned backups).
     return {key: value for key, value in asdict(entry).items() if value is not None}
 
 

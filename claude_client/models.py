@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
-from ._outcome import ItemKind, NotSaved, PullReport
+from ._outcome import ItemKind, NotSaved, PullReport, Unrendered
 
 
 class OrgDict(TypedDict):
@@ -129,17 +129,49 @@ class ConversationDict(TypedDict):
     current_leaf_message_uuid: str
 
 
-class MessageContentDict(TypedDict):
+class ToolResultItemDict(TypedDict):
+    """
+    One item of a tool result's `content` list (verified live on 2026-12-29). Besides
+    `text`: `knowledge` has a title and a url, `local_resource` a name and a file_path,
+    `image` a file_uuid and a preview_url, like an uploaded image but without a name.
+    """
+
     type: str
-    text: str
+    text: NotRequired[str]
+    title: NotRequired[str]
+    url: NotRequired[str]
+    is_missing: NotRequired[bool]
+    name: NotRequired[str]
+    file_path: NotRequired[str]
+    file_uuid: NotRequired[str]
+    preview_url: NotRequired[str]
+
+
+class ThinkingSummaryDict(TypedDict):
+    summary: str
+
+
+class MessageContentDict(TypedDict):
+    """
+    One block of a message: `text`, `thinking`, `tool_use` or `tool_result`. A `thinking`
+    block can come without its text, and then `summaries` is all there is of it.
+    """
+
+    type: str
+    text: NotRequired[str]
+    thinking: NotRequired[str]
+    summaries: NotRequired[list[ThinkingSummaryDict]]
+    name: NotRequired[str]
+    input: NotRequired[dict]
+    content: NotRequired[str | list[ToolResultItemDict] | None]
 
 
 class ChatFileDict(TypedDict):
     """
     One entry of a message's `files` list (verified live on 2026-11-08). Uploaded images
     have file_kind "image" and a preview_url (a compressed webp preview, not the original
-    upload); other uploads have file_kind "blob" and no preview_url — their text is
-    already inlined in the conversation.
+    upload); other uploads have file_kind "blob" and no usable preview. Nothing else in the
+    conversation carries a blob's content, so only its name is known.
     """
 
     file_kind: str
@@ -150,10 +182,25 @@ class ChatFileDict(TypedDict):
     preview_url: NotRequired[str]
 
 
+class AttachmentDict(TypedDict):
+    """
+    One entry of a message's `attachments` list (verified live on 2026-12-29): a long text
+    pasted into the message. This is the only place that text is: the message's `content`
+    doesn't repeat it. `file_name` was empty in every one seen.
+    """
+
+    id: str
+    file_name: str
+    file_type: str
+    file_size: int
+    extracted_content: str
+    created_at: str
+
+
 class ChatMessageDict(TypedDict):
     """
-    `files_v2` and `attachments` are scanned for images too (deduped against `files` by
-    file_uuid), but their shape hasn't been verified against a live conversation.
+    `files_v2` hasn't been seen in a live conversation. It's scanned like `files`, and so
+    is any entry of `attachments` with a file_kind, deduped by file_uuid.
     """
 
     uuid: str
@@ -165,7 +212,7 @@ class ChatMessageDict(TypedDict):
     updated_at: str
     files: NotRequired[list[ChatFileDict]]
     files_v2: NotRequired[list[ChatFileDict]]
-    attachments: NotRequired[list[dict]]
+    attachments: NotRequired[list[AttachmentDict]]
 
 
 class ConversationDetailDict(TypedDict):
@@ -211,6 +258,11 @@ class ProjectSyncResult:
         """Every doc, conversation and image that couldn't be saved."""
         return [*self.docs.not_saved, *self.conversations.not_saved]
 
+    @property
+    def unrendered(self) -> list[Unrendered]:
+        """What was left out of the conversations that were saved."""
+        return self.conversations.unrendered
+
 
 @dataclass(frozen=True, slots=True)
 class ProjectPullResult:
@@ -247,6 +299,11 @@ class ProjectPullResult:
         )
         return [*failed, *self.docs.not_saved, *self.conversations.not_saved]
 
+    @property
+    def unrendered(self) -> list[Unrendered]:
+        """What was left out of the conversations that were saved."""
+        return self.conversations.unrendered
+
 
 class AccountPullResult(dict[str, ProjectPullResult]):
     """
@@ -265,3 +322,8 @@ class AccountPullResult(dict[str, ProjectPullResult]):
     def not_saved(self) -> list[NotSaved]:
         """Everything that couldn't be saved, across every project."""
         return [item for project in self.projects for item in project.not_saved]
+
+    @property
+    def unrendered(self) -> list[Unrendered]:
+        """What was left out of the conversations that were saved, across every project."""
+        return [item for project in self.projects for item in project.unrendered]

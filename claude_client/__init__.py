@@ -1,4 +1,11 @@
-from ._outcome import FailureCause, ItemKind, NotSaved, PullReport
+from ._outcome import (
+    FailureCause,
+    ItemKind,
+    NotSaved,
+    PullReport,
+    Unrendered,
+    UnrenderedPart,
+)
 from .client import ClaudeClient
 from .exceptions import (
     AmbiguousOrgError,
@@ -54,5 +61,7 @@ __all__ = [
     "ProjectPullResult",
     "ProjectSyncResult",
     "PullReport",
+    "Unrendered",
+    "UnrenderedPart",
     "is_archived",
 ]
