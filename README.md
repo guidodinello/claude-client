@@ -271,6 +271,13 @@ named `project.md`. Its docs, conversations and files are still pulled, and the 
 is kept. In `pull_all` that project gets `ok=False`, with the exception in `error`;
 `projects.pull` returns its result instead of raising, and `project pull` exits 1.
 
+If the account has no organization with chats, `pull_all` and `pull_standalone` write and delete
+nothing. Over a folder that already has a backup that's suspicious, so they raise `NotFoundError`
+(the CLI exits 1). Otherwise they log a warning and return an empty result.
+
+A manifest entry whose file name points outside its folder is ignored, and a copy of the manifest is
+kept as `.claude-pull-manifest.json.corrupt`.
+
 A project can also fail as a whole: if its details, or its docs or conversations listing fails,
 what comes after that in the project isn't pulled. A conversations listing that says there are more
 but doesn't send them counts as failed, so nothing is pruned by mistake. (The standalone listing
