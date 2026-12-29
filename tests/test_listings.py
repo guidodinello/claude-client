@@ -1,12 +1,19 @@
-"""How a pull walks claude.ai's listings."""
+"""How a pull walks claude.ai's listings, and what it still asks for once it must stop."""
+
+import errno
+import re
+import time
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from claude_client import ClaudeClient
+from claude_client import AuthError, ClaudeClient
 
-from .fake_claude import FakeClaude, FakeResponse
+from .fake_claude import DEAD_TOKEN, FakeClaude, FakeResponse
 
 P = "p1"
+WORKERS = 5
 
 
 @pytest.fixture()
@@ -97,3 +104,47 @@ def test_a_page_with_nothing_new_that_promises_more_fails_the_listing(
         ("project", P, "malformed")
     ]
     assert sorted(tmp_path.rglob("*")) == before
+
+
+# ----------------------------------------------------------- requests after a hard stop
+
+
+def _slow_down(server, *slow: str) -> None:
+    """Make these chats take a while to arrive, unlike the rest."""
+    answer = server._answer
+
+    def slow_answer(url: str, payload: dict | None) -> FakeResponse:
+        found = re.search(r"/chat_conversations/([^/?]+)", url)
+        if found and found[1] in slow:
+            time.sleep(0.1)
+        return answer(url, payload)
+
+    server._answer = slow_answer
+
+
+@pytest.mark.parametrize("dies_at", [0, 1, 7])
+def test_an_expired_token_leaves_the_queued_chats_unasked(server, client, tmp_path, dies_at):
+    """Even when an earlier chat is slow, so the error isn't the first thing to arrive."""
+    uuids = _add_chats(server, 100)
+    server.faults[f"/{uuids[dies_at]}?"] = DEAD_TOKEN
+    if dies_at:
+        _slow_down(server, uuids[0])
+
+    with pytest.raises(AuthError):
+        client.conversations.pull_standalone(tmp_path)
+
+    assert len(server.chat_requests()) <= dies_at + 2 * WORKERS
+
+
+def test_a_full_disk_leaves_the_queued_chats_unasked(server, client, tmp_path):
+    uuids = _add_chats(server, 100)
+    _slow_down(server, *uuids[1:])
+    disk_full = OSError(errno.ENOSPC, "No space left on device")
+
+    with (
+        patch.object(Path, "write_bytes", side_effect=disk_full),
+        pytest.raises(OSError, match="No space left"),
+    ):
+        client.conversations.pull_standalone(tmp_path)
+
+    assert len(server.chat_requests()) <= 1 + 2 * WORKERS

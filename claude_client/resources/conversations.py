@@ -19,6 +19,7 @@ from .._outcome import (
     is_refused_for_good,
     item_failure,
     listed_id,
+    stops_run,
 )
 from .._transport import BASE_URL, CLAUDE_ORIGIN, Transport
 from ..models import (
@@ -262,7 +263,8 @@ class ConversationsResource:
         conversation's images (`_fetch`) — safe without locking because every image
         path is under that conversation's own uuid directory. Everything else (the
         markdown files, `report`/`entries`) is written here, in the calling thread,
-        while futures are drained.
+        while futures are drained. After an error that stops the run, only the few fetches
+        already under way are finished: nothing else is asked for.
 
         A conversation is only skipped when its recorded images are all still on disk
         and its file was written by this version of the renderer: one written by an older
@@ -302,8 +304,23 @@ class ConversationsResource:
             return entries, previous
 
         task_id = progress.add_task(label, total=len(to_fetch))
-        with ThreadPoolExecutor(max_workers=_MAX_CONVERSATION_FETCH_WORKERS) as pool:
-            futures = [pool.submit(self._fetch, uuid, out) for uuid, _ in to_fetch]
+        stopped_by: list[Exception] = []
+
+        def fetch(uuid: str) -> _FetchedConversation:
+            # The error is raised below in the order of the list, maybe much later than here,
+            # so the conversations still queued have to know about it on their own.
+            if stopped_by:
+                raise stopped_by[0]
+            try:
+                return self._fetch(uuid, out)
+            except Exception as exc:
+                if stops_run(exc):
+                    stopped_by.append(exc)
+                raise
+
+        pool = ThreadPoolExecutor(max_workers=_MAX_CONVERSATION_FETCH_WORKERS)
+        try:
+            futures = [pool.submit(fetch, uuid) for uuid, _ in to_fetch]
             for (uuid, conv_meta), future in zip(to_fetch, futures, strict=True):
                 prior = previous.get(uuid)
                 known_as = prior.filename if prior else conversation_filename(conv_meta)
@@ -330,6 +347,9 @@ class ConversationsResource:
                     for (part, kind), count in unrendered.items():
                         report.note_unrendered(Unrendered(uuid, filename, part, kind, count))
                 progress.advance(task_id)
+        finally:
+            # An error raised here (a full disk) stops the queue too.
+            pool.shutdown(cancel_futures=True)
 
         return entries, previous
 
