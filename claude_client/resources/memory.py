@@ -120,7 +120,8 @@ class MemoryResource:
 
         Account-wide like `ConversationsResource.pull_standalone` — call on an unscoped
         client. The org level exists because paths are only unique within an org (every
-        org has its own `/profile.md`). Each file's `content` is written verbatim.
+        org has its own `/profile.md`). Each file's `content` is written verbatim, except for
+        half an emoji, which no file can hold: it's written as its escape.
 
         Incremental per org via a manifest keyed by remote path, recording each file's
         `version`: a file is only read when its version changed, it was listed without one,

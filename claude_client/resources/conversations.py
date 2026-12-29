@@ -273,7 +273,8 @@ class ConversationsResource:
         never skipped. One whose image download failed is recorded with an empty
         `updated_at`, so the next run re-fetches it and retries the image instead of
         skipping it as unchanged. A conversation that fails itself keeps its previous
-        entry, or gets none: it must not look like one that is only missing an image.
+        entry, or gets none: it must not look like one that is only missing an image. One
+        that comes with nothing to show, because its content is missing, counts as failed.
         """
         previous = _manifest.load(out)
         # uuids confirmed present this run — see docs.py::pull for why this is kept
@@ -333,6 +334,8 @@ class ConversationsResource:
 
                     filename = conversation_filename(fetched.conv)
                     rendered = render_conversation(fetched.conv, fetched.saved)
+                    if rendered.came_empty:
+                        raise ValueError("claude.ai sent the conversation without its content")
                     report[filename] = save_text(out / filename, rendered.markdown, force=force)
                     # The chat's own date: it may have been edited since it was listed.
                     updated_at = fetched.conv.get("updated_at") or conv_meta.get("updated_at")
@@ -470,7 +473,9 @@ class ConversationsResource:
         for standalone ones) — filtered here to standalone only. Unlike `conversations_v2`,
         this endpoint returns a flat list with no pagination metadata, so the list ends at
         the first page with nothing new. A short page doesn't prove it: the server may cap
-        pages below what was asked for. It also tolerates a much larger page size than
+        pages below what was asked for. If that page is a full one, the server is ignoring
+        the offset, so this raises: read as the end, a prune would delete the ones that
+        weren't seen. It also tolerates a much larger page size than
         `conversations_v2`'s de facto 30 (verified: 200 and even 1000 both work), which
         matters once an account has 1000+ conversations.
         """
@@ -484,6 +489,8 @@ class ConversationsResource:
             page = resp.json()
             # Every conversation counts here: a page may have only ones that are in projects.
             if not _add_page(listed, page):
+                if len(page) >= _STANDALONE_PAGE_LIMIT:
+                    raise ValueError("claude.ai listed only some of the conversations")
                 return [conv for conv in listed.values() if not conv.get("project_uuid")]
             offset += len(page)
 

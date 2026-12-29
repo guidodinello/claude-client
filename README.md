@@ -273,7 +273,8 @@ is kept. In `pull_all` that project gets `ok=False`, with the exception in `erro
 
 A project can also fail as a whole: if its details, or its docs or conversations listing fails,
 what comes after that in the project isn't pulled. A conversations listing that says there are more
-but doesn't send them counts as failed, so nothing is pruned by mistake. In `pull_all` that project
+but doesn't send them counts as failed, so nothing is pruned by mistake. (The standalone listing
+raises if a full page brings nothing new, for the same reason.) In `pull_all` that project
 gets `ok=False` and the others go on; `project pull` and `projects.pull` raise.
 
 ### What a conversation's Markdown holds
@@ -293,6 +294,9 @@ as a placeholder:
 | A part of a type this client doesn't know | `[Not shown: block of type "x"]` |
 | A message that came without content, or with a null one | Its top-level text, or `[Not shown: message without content]` |
 | A message whose parent is missing | In full, in a last section |
+
+A chat that comes with nothing to show, because at least one message lost its content and no other
+has any, is `not_saved`: it would replace a good copy with a mark.
 
 The last three, and images that can't be had, are also in the pull result's `unrendered` list: one
 entry per conversation, part and type, with a count, and the conversation's uuid in `id`. The

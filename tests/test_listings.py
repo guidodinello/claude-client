@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from claude_client import AuthError, ClaudeClient
+from claude_client.resources.conversations import _STANDALONE_PAGE_LIMIT
 
 from .fake_claude import DEAD_TOKEN, FakeClaude, FakeResponse
 
@@ -77,11 +78,27 @@ def test_a_chat_that_shows_up_in_two_pages_is_listed_once(server, client):
     assert _listed(client.conversations.list(P)) == ["chat-000", "chat-001", "chat-002"]
 
 
-def test_a_standalone_listing_that_ignores_the_offset_ends(server, client):
+def test_a_short_standalone_page_with_nothing_new_is_the_end(server, client):
+    """A chat created meanwhile moves the last one onto a page of its own."""
     _add_chats(server, 3)
-    server.faults["/chat_conversations?"] = FakeResponse.of(list(server.conversations.values()))
+    chats = list(server.conversations.values())
+    server.faults["offset=3"] = FakeResponse.of(chats[-1:])
 
-    assert len(client.conversations.list_standalone()) == 3
+    assert _listed(client.conversations.list_standalone()) == ["chat-000", "chat-001", "chat-002"]
+
+
+def test_a_full_standalone_page_with_nothing_new_fails_the_listing(server, client, tmp_path):
+    """The offset was ignored, so the rest can't be seen and a prune would delete it."""
+    _add_chats(server, _STANDALONE_PAGE_LIMIT + 1)
+    client.conversations.pull_standalone(tmp_path)
+    before = sorted(tmp_path.rglob("*"))
+    first_page = list(server.conversations.values())[:_STANDALONE_PAGE_LIMIT]
+    server.faults["/chat_conversations?"] = FakeResponse.of(first_page)
+
+    with pytest.raises(ValueError, match="only some"):
+        client.conversations.pull_standalone(tmp_path, prune=True)
+
+    assert sorted(tmp_path.rglob("*")) == before
 
 
 @pytest.mark.parametrize("repeated", [False, True], ids=["empty", "repeated"])

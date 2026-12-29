@@ -15,6 +15,7 @@ from .fake_claude import (
     DEAD_TOKEN,
     IMAGE_BYTES,
     ORG,
+    ROOT_MESSAGE,
     FakeClaude,
     FakeResponse,
     image,
@@ -453,6 +454,63 @@ def test_a_chat_with_null_content_is_saved(server, client, tmp_path):
     assert "good" in text
     assert "[Not shown: message without content]" in text
     assert "top-level words" in text
+
+
+def _bare(uuid: str = "m1", parent: str = ROOT_MESSAGE, **fields: object) -> dict:
+    return {"uuid": uuid, "sender": "human", "parent_message_uuid": parent, **fields}
+
+
+NOTHING_TO_SHOW = {
+    "null": [_bare(content=None)],
+    "missing": [_bare()],
+    "null and an empty text": [_bare(content=None, text="")],
+    "every message": [_bare(content=None), _bare("m2", "m1", content=None)],
+    "next to an empty message": [message(""), _bare("m2", "m1", content=None)],
+    "with a missing parent": [_bare(parent="gone", content=None)],
+}
+
+
+@pytest.mark.parametrize("case", NOTHING_TO_SHOW)
+def test_a_chat_that_came_with_nothing_to_show_keeps_the_good_copy(server, client, tmp_path, case):
+    server.add_chat(CHAT, text="good copy")
+    client.conversations.pull_standalone(tmp_path)
+    server.add_chat(CHAT, messages=NOTHING_TO_SHOW[case], updated_at="t2")
+
+    result = client.conversations.pull_standalone(tmp_path, prune=True)
+
+    assert result == {CHAT_MD: "not_saved"}
+    assert [(n.id, str(n.cause)) for n in result.not_saved] == [(CHAT, "malformed")]
+    assert result.unrendered == []
+    assert "good copy" in (tmp_path / CHAT_MD).read_text()
+
+    server.add_chat(CHAT, text="back again", updated_at="t2")
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "updated"}
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"content": [{"type": "text", "text": "words"}]},
+        {"content": None, "text": "top-level words"},
+        {"content": None, "files": [{"file_kind": "blob", "file_name": "a.xlsx"}]},
+        {"content": None, "attachments": [{"file_name": "", "extracted_content": "paste"}]},
+        {"content": [{"type": "hologram"}]},
+    ],
+    ids=["content", "top-level text", "file", "paste", "unknown block"],
+)
+def test_a_null_message_does_not_stop_a_chat_that_has_something_to_show(
+    server, client, tmp_path, other
+):
+    """Failing it would keep the chat from ever being updated again."""
+    server.add_chat(CHAT, messages=[_bare(content=None), _bare("m2", "m1", **other)])
+
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "created"}
+
+
+def test_a_chat_of_empty_messages_is_saved_as_before(server, client, tmp_path):
+    server.add_chat(CHAT, messages=[message("")])
+
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "created"}
 
 
 def test_a_chat_with_a_null_title_is_saved_as_untitled(server, client, tmp_path):

@@ -53,10 +53,14 @@ class RenderedConversation:
 
     `unrendered` has no entry for an image that wasn't saved: the markdown has its mark,
     but only the pull knows why it's missing.
+
+    `came_empty` is True if a message came without content and no message has anything to
+    show: the markdown only has marks, so it isn't worth replacing a good copy with.
     """
 
     markdown: str
     unrendered: UnrenderedCounts
+    came_empty: bool = False
 
 
 # ---------------------------------------------------------------- files and images
@@ -231,9 +235,17 @@ class _MessageFormatter:
 
     saved_images: Mapping[str, str]
     unrendered: UnrenderedCounts = field(default_factory=Counter)
+    sections_shown: int = 0
+    empty_marks: int = 0  # how many of those sections are only the mark of a missing content
+
+    @property
+    def came_empty(self) -> bool:
+        return 0 < self.empty_marks == self.sections_shown
 
     def format_message(self, msg: ChatMessageDict) -> str:
-        return "\n\n".join(part for section in self.sections() if (part := section(msg)))
+        parts = [part for section in self.sections() if (part := section(msg))]
+        self.sections_shown += len(parts)
+        return "\n\n".join(parts)
 
     def sections(self) -> tuple[Callable[[ChatMessageDict], str], ...]:
         # Pasted text goes first: a code fence left open in the typed text would swallow it.
@@ -247,7 +259,10 @@ class _MessageFormatter:
         content = msg.get("content")
         if content is None:
             self.unrendered[UnrenderedPart.MESSAGE, MessageGap.WITHOUT_CONTENT] += 1
-            return printable(_text_field(msg, "text")) or "[Not shown: message without content]"
+            if text := _text_field(msg, "text"):
+                return printable(text)
+            self.empty_marks += 1
+            return "[Not shown: message without content]"
         return "\n\n".join(part for block in _parts(content) if (part := self.format_block(block)))
 
     def format_files(self, msg: ChatMessageDict) -> str:
@@ -334,7 +349,9 @@ class _MessageFormatter:
         gap = MessageGap.ORPHAN
         for section in self.sections():
             try:
-                parts.append(printable(section(msg)))
+                part = printable(section(msg))
+                parts.append(part)
+                self.sections_shown += bool(part)
             except (AttributeError, TypeError) as exc:
                 uuid = printable(_text_field(msg, "uuid"))
                 log_frames(f"message {uuid}: {type(exc).__name__}", exc)
@@ -464,7 +481,7 @@ def render_conversation(
         lines.append("")
 
     lines.append("")
-    return RenderedConversation("\n".join(lines), formatter.unrendered)
+    return RenderedConversation("\n".join(lines), formatter.unrendered, formatter.came_empty)
 
 
 def conversation_to_markdown(
