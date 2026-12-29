@@ -176,7 +176,8 @@ client.conversations.pull_standalone("./standalone-convos/")  # every chat-capab
 # legacy blob in memory.get(), labelled as such in project.md.
 entries = client.scoped(org_id).memory.list_entries()  # metadata only
 file = client.scoped(org_id).memory.read_entry(entries[0]["path"])  # file["content"]
-# Every chat-capable org (unscoped client), {out}/{org_id}/<path>, content verbatim.
+# Every chat-capable org (unscoped client), {out}/{org_id}/<path>, content verbatim
+# (half an emoji, which no file can hold, becomes its escape: \ud83d).
 # Re-reads only entries whose version changed; orgs without melange (404) are skipped.
 client.memory.pull("./memory/", prune=True)
 
@@ -187,8 +188,8 @@ client.projects.pull(project_id, "./my-project/", prune=True)
 client.projects.pull_all("./all-projects/")  # every project, every org
 client.projects.pull_all("./all-projects/", prune=True)  # also remove deleted projects' dirs
 
-# pull_all returns {project name: ProjectPullResult}: truthy if the project's pull ran to
-# the end, and .error holds the exception if it didn't, so callers can implement their own
+# pull_all returns {project name: ProjectPullResult}: truthy if its pull ran to the end
+# and its project.md was saved, and .error holds the exception if it didn't, so callers can implement their own
 # per-project retry/backoff instead of the library absorbing per-project failures.
 results = client.projects.pull_all("./all-projects/")
 failed = {name: result.error for name, result in results.items() if not result}
@@ -197,6 +198,7 @@ failed = {name: result.error for name, result in results.items() if not result}
 for project in results.projects:
     print(project.uuid, project.name, project.ok)
     print(project.docs, project.conversations, project.files)  # {name: status} each
+    print(project.project)  # the same for its project.md, and for its pull if that failed
 
 # What didn't make it? Every pull result has .not_saved, whatever the pull. A project can be
 # ok and still have a conversation in here.
@@ -253,6 +255,9 @@ Some errors aren't about one item, so they raise instead: an invalid or expired 
 Cloudflare block, an unusable disk (full, read-only) and a failed listing (except the one of a
 project's uploaded files, below). Any other 403 from claude.ai only costs the item it was for.
 
+An answer that isn't an image (an error page, or nothing) is a `failed` image: nothing is saved
+for it, and it's tried again on the next run.
+
 A tool-result image that claude.ai refuses for good (its own 403, a 404 or a 410), or any image
 without a usable preview, is not a failure: it gets a placeholder and goes in `unrendered`. It
 isn't asked for again while the conversation is skipped as unchanged. The refusal isn't recorded,
@@ -261,10 +266,15 @@ so whenever the conversation is fetched again, the image is asked for and report
 A failed listing of a project's uploaded files is one `not_saved` item too. The project's docs and
 conversations are saved, and nothing in its `files/` is touched.
 
-A project can also fail as a whole: if its details, its memory (`/memory`), its `project.md`,
-or its docs or conversations listing fails, what comes after that in the project isn't
-pulled. In `pull_all` that project gets `ok=False` and the others go on; `project pull` and
-`projects.pull` raise.
+If a project's `project.md` or the memory in it (`/memory`) fails, that's one `not_saved` item
+named `project.md`. Its docs, conversations and files are still pulled, and the old `project.md`
+is kept. In `pull_all` that project gets `ok=False`, with the exception in `error`;
+`projects.pull` returns its result instead of raising, and `project pull` exits 1.
+
+A project can also fail as a whole: if its details, or its docs or conversations listing fails,
+what comes after that in the project isn't pulled. A conversations listing that says there are more
+but doesn't send them counts as failed, so nothing is pruned by mistake. In `pull_all` that project
+gets `ok=False` and the others go on; `project pull` and `projects.pull` raise.
 
 ### What a conversation's Markdown holds
 
@@ -278,8 +288,10 @@ as a placeholder:
 | Any other uploaded file, or a file a tool made | `[File not downloaded: name]` |
 | Link in a tool result | `- [title](url)`, never fetched |
 | Thinking without its text | Its summary, or `[Thinking: no text provided]` |
+| A null title | `Untitled`, also in the file name |
+| Half an emoji, which no file can hold | Its escape: `\ud83d` (in docs, `project.md` and memory files too) |
 | A part of a type this client doesn't know | `[Not shown: block of type "x"]` |
-| A message that came without content | Its top-level text, or `[Not shown: message without content]` |
+| A message that came without content, or with a null one | Its top-level text, or `[Not shown: message without content]` |
 | A message whose parent is missing | In full, in a last section |
 
 The last three, and images that can't be had, are also in the pull result's `unrendered` list: one
