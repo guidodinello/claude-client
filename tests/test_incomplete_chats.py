@@ -440,6 +440,37 @@ def test_a_chat_with_a_message_without_content_is_saved(server, client, tmp_path
     assert "**Claude**\nbare\n" in (tmp_path / CHAT_MD).read_text()
 
 
+def test_a_chat_with_null_content_is_saved(server, client, tmp_path):
+    empty = {**message(None), "uuid": "m2", "parent_message_uuid": "m1"}
+    spoken = {**empty, "uuid": "m3", "parent_message_uuid": "m2", "text": "top-level words"}
+    server.add_chat(CHAT, messages=[message("good"), empty, spoken])
+
+    result = client.conversations.pull_standalone(tmp_path)
+
+    assert result == {CHAT_MD: "created"}
+    assert _unrendered(result) == [(CHAT, "message", "without_content", 2)]
+    text = (tmp_path / CHAT_MD).read_text()
+    assert "good" in text
+    assert "[Not shown: message without content]" in text
+    assert "top-level words" in text
+
+
+def test_a_chat_with_a_null_title_is_saved_as_untitled(server, client, tmp_path):
+    server.add_chat(CHAT, None)
+
+    assert client.conversations.pull_standalone(tmp_path) == {"untitled-chat-1.md": "created"}
+    assert "### Untitled\n" in (tmp_path / "untitled-chat-1.md").read_text()
+
+    again = client.conversations.pull_standalone(tmp_path, prune=True)
+    assert again == {"untitled-chat-1.md": "unchanged"}
+
+
+def test_a_chat_with_an_empty_title_keeps_its_file_name(server, client, tmp_path):
+    server.add_chat(CHAT, "")
+
+    assert client.conversations.pull_standalone(tmp_path) == {"conversation-chat-1.md": "created"}
+
+
 def test_every_project_level_result_carries_the_report(server, client, tmp_path):
     server.add_project(P)
     _add_odd_chat(server, P)

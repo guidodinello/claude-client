@@ -74,15 +74,6 @@ def _existing_attachment(out: Path, stem: str) -> str | None:
     return f"{Path(stem).parent.as_posix()}/{match.name}" if match else None
 
 
-def _listed_filename(conv_meta: ConversationDict) -> str:
-    """The name to report a listed conversation under when it was never saved before."""
-    title = conv_meta.get("name")
-    # A null title only gets a stand-in here, to have something to call the failure.
-    return conversation_filename(
-        {**conv_meta, "name": title if isinstance(title, str) else "Untitled"}
-    )
-
-
 @dataclass(slots=True)
 class _FetchedConversation:
     """A conversation plus the outcome of backing up its images (see `_fetch`)."""
@@ -293,7 +284,7 @@ class ConversationsResource:
             futures = [pool.submit(self._fetch, uuid, out) for uuid, _ in to_fetch]
             for (uuid, conv_meta), future in zip(to_fetch, futures, strict=True):
                 prior = previous.get(uuid)
-                known_as = prior.filename if prior else _listed_filename(conv_meta)
+                known_as = prior.filename if prior else conversation_filename(conv_meta)
                 with report.item(ItemKind.CONVERSATION, uuid, known_as):
                     fetched = future.result()
                     for relpath in fetched.downloaded:
@@ -342,7 +333,7 @@ class ConversationsResource:
         """
         to_save = {**previous, **entries}
         if prune:
-            listed = {conv["uuid"]: _listed_filename(conv) for conv in conv_metas}
+            listed = {conv["uuid"]: conversation_filename(conv) for conv in conv_metas}
             for uuid, filename in _manifest.prune_targets(previous, entries, listed):
                 (out / filename).unlink(missing_ok=True)
                 report[filename] = "deleted"

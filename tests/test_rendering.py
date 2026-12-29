@@ -375,7 +375,7 @@ def test_a_message_no_thread_reaches_is_shown_and_reported(messages, orphans):
 @pytest.mark.parametrize(
     ("broken", "kind"),
     [
-        ({"content": None}, "malformed"),
+        ({"content": 7}, "malformed"),
         ({"content": [_text(["not", "text"])]}, "malformed"),
         ({"content": [_text("fine")], "sender": None}, "orphan"),
         ({"content": [_text(HALF_EMOJI)]}, "orphan"),
@@ -390,7 +390,7 @@ def test_a_broken_orphan_does_not_fail_a_chat_that_was_fine_without_it(broken, k
     assert _reported(rendered) == {("message", kind): 1}
 
 
-@pytest.mark.parametrize("content", [None, "a string", 7])
+@pytest.mark.parametrize("content", ["a string", 7])
 def test_a_broken_orphan_still_shows_its_good_parts(content):
     orphan = {
         **_msg("b", "gone", attachments=[_paste("pasted")], files=[image("img-1")]),
@@ -405,6 +405,7 @@ def test_a_broken_orphan_still_shows_its_good_parts(content):
 # --------------------------------------------------------- messages without content
 
 
+@pytest.mark.parametrize("content", [{}, {"content": None}], ids=["missing", "null"])
 @pytest.mark.parametrize("parent", [ROOT_MESSAGE, "gone"])
 @pytest.mark.parametrize(
     ("text", "shown"),
@@ -416,8 +417,8 @@ def test_a_broken_orphan_still_shows_its_good_parts(content):
         ({}, "[Not shown: message without content]"),
     ],
 )
-def test_a_message_without_content_shows_its_text_or_a_mark(text, shown, parent):
-    message = {"uuid": "m", "sender": "human", "parent_message_uuid": parent, **text}
+def test_a_message_without_content_shows_its_text_or_a_mark(text, shown, parent, content):
+    message = {"uuid": "m", "sender": "human", "parent_message_uuid": parent, **text, **content}
 
     rendered = _render(message)
 

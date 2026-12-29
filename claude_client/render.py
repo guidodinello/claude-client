@@ -17,6 +17,7 @@ from .models import (
     ChatFileDict,
     ChatMessageDict,
     ConversationDetailDict,
+    ConversationDict,
     MessageContentDict,
     ProjectExport,
     ToolResultItemDict,
@@ -243,12 +244,10 @@ class _MessageFormatter:
         return "\n\n".join(part for part in parts if part)
 
     def format_content(self, msg: ChatMessageDict) -> str:
-        if "content" not in msg:
+        content = msg.get("content")
+        if content is None:
             self.unrendered[UnrenderedPart.MESSAGE, MessageGap.WITHOUT_CONTENT] += 1
             return printable(_text_field(msg, "text")) or "[Not shown: message without content]"
-        content = msg["content"]
-        if content is None:
-            raise TypeError("the message's content is null")
         return "\n\n".join(part for block in _parts(content) if (part := self.format_block(block)))
 
     def format_files(self, msg: ChatMessageDict) -> str:
@@ -396,6 +395,12 @@ def _find_threads(messages: list[ChatMessageDict]) -> list[list[list[int]]]:
     return [find_all_paths(root) for root in children.get(ROOT_MESSAGE_UUID, [])]
 
 
+def _conversation_title(conv: ConversationDetailDict | ConversationDict) -> str:
+    """The conversation's name, "Untitled" if claude.ai sent none. An empty one stays empty."""
+    name = conv.get("name")
+    return name if isinstance(name, str) else "Untitled"
+
+
 def render_conversation(
     conv: ConversationDetailDict, saved_images: Mapping[str, str]
 ) -> RenderedConversation:
@@ -414,8 +419,7 @@ def render_conversation(
     """
     lines: list[str] = []
 
-    name = conv.get("name", "Untitled")
-    lines.append(f"### {name}\n")
+    lines.append(f"### {_conversation_title(conv)}\n")
 
     model = conv.get("model", "")
     created = conv.get("created_at", "")
@@ -483,11 +487,10 @@ def slugify(s: str, fallback: str = "untitled") -> str:
     return s[:50] or fallback
 
 
-def conversation_filename(conv: ConversationDetailDict) -> str:
+def conversation_filename(conv: ConversationDetailDict | ConversationDict) -> str:
     """Generate a sanitized filename from conversation name."""
-    name = conv.get("name", "Untitled")
     uuid = conv.get("uuid", "")
-    return f"{slugify(name, fallback='conversation')}-{uuid[:8]}.md"
+    return f"{slugify(_conversation_title(conv), fallback='conversation')}-{uuid[:8]}.md"
 
 
 def render_project_metadata(export: ProjectExport) -> str:

@@ -66,11 +66,8 @@ ITEM_FAILURES = {
     "429": (lambda s: s.faults.update({f"/{BAD}?": status(429)}), "http"),
     "403": (lambda s: s.faults.update({f"/{BAD}?": status(403)}), "forbidden"),
     "malformed json": (lambda s: s.faults.update({f"/{BAD}?": MALFORMED}), "malformed"),
-    "null title": (lambda s: s.conversations[BAD].update(name=None), "malformed"),
-    "null content": (
-        lambda s: s.conversations[BAD]["chat_messages"][0].update(content=None),
-        "malformed",
-    ),
+    # Saving it would replace a good copy with an empty chat.
+    "null messages": (lambda s: s.conversations[BAD].update(chat_messages=None), "malformed"),
     "content of an unknown shape": (
         lambda s: s.conversations[BAD]["chat_messages"][0].update(content=7),
         "malformed",
@@ -220,6 +217,7 @@ def test_a_failed_conversation_has_a_status_under_its_file_name(server, client, 
 
 def test_an_untitled_failed_conversation_still_gets_a_name(server, client, tmp_path):
     server.add_chat(BAD, None)
+    server.faults[f"/{BAD}?"] = status(500)
 
     assert client.conversations.pull_standalone(tmp_path) == {"untitled-bad-chat.md": "not_saved"}
 
@@ -669,7 +667,8 @@ def test_reasons_never_carry_the_token_or_conversation_text(
 
 def test_a_swallowed_error_says_where_it_happened(server, client, tmp_path, caplog):
     caplog.set_level(logging.DEBUG)
-    server.add_chat("chat-a", "a", None)
+    server.add_chat("chat-a", "a")
+    server.conversations["chat-a"]["chat_messages"][0]["content"] = 7
     server.add_chat("chat-b", "b", files=[image("img-1")])
     server.faults["/files/img-1"] = Timeout("slow", 28)
 
