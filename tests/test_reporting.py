@@ -630,6 +630,113 @@ def test_an_odd_project_name_does_not_stop_the_account(server, client, tmp_path,
     assert list(result) == ["p1" if name is None else name, "Second"]
 
 
+def _full_project(server, uuid: str = P, name: str = "Project") -> None:
+    server.add_project(uuid, name)
+    server.add_doc(uuid, f"{uuid}-doc", "notes.md", content="a doc")
+    server.add_chat(f"{uuid}-chat", "talk", project=uuid)
+    server.add_file(uuid, f"{uuid}-file", "report.pdf")
+
+
+def _saved_names(directory: Path) -> set[str]:
+    return {path.name for path in directory.rglob("*") if path.is_file()} - {MANIFEST_NAME}
+
+
+# What breaks a project's own part -> the cause it is reported with.
+PROJECT_FILE_FAILURES = {
+    "memory 500": (lambda s: s.faults.update({"/memory?": status(500)}), "http"),
+    "memory 403": (lambda s: s.faults.update({"/memory?": status(403)}), "forbidden"),
+    "memory of an odd shape": (
+        lambda s: s.faults.update({"/memory?": FakeResponse.of(None)}),
+        "malformed",
+    ),
+    "controls of an odd shape": (
+        lambda s: s.faults.update({"/memory?": FakeResponse.of({"controls": 7})}),
+        "malformed",
+    ),
+}
+
+
+@pytest.mark.parametrize("failure", PROJECT_FILE_FAILURES)
+def test_a_failed_project_file_does_not_cost_the_rest_of_the_project(
+    server, client, tmp_path, failure
+):
+    break_it, cause = PROJECT_FILE_FAILURES[failure]
+    _full_project(server)
+    break_it(server)
+
+    result = client.projects.pull_all(tmp_path)
+
+    project = result["Project"]
+    assert _reported(result) == [("project", P, cause)]
+    assert result.not_saved[0].name == "project.md"
+    assert project.project == {"project.md": "not_saved"}
+    assert _saved_names(tmp_path / "project") == {
+        "notes.md",
+        "talk-p1-chat.md",
+        "p1-file-report.pdf",
+        "index.md",
+    }
+    # The backup only reads these two: without them it would exit 0.
+    assert not project.ok
+    assert project.error is not None
+
+
+def test_a_failed_memory_keeps_the_project_file_and_is_retried(server, client, tmp_path):
+    _full_project(server)
+    client.projects.pull_all(tmp_path)
+    before = (tmp_path / "project" / "project.md").read_bytes()
+    server.projects[P]["description"] = "new words"
+    server.faults["/memory?"] = status(500)
+
+    client.projects.pull_all(tmp_path, prune=True)
+    assert (tmp_path / "project" / "project.md").read_bytes() == before
+
+    server.faults.clear()
+    result = client.projects.pull_all(tmp_path)
+    assert result["Project"].ok
+    assert result["Project"].project == {"project.md": "updated"}
+    assert "new words" in (tmp_path / "project" / "project.md").read_text()
+
+
+def test_a_project_with_two_failures_names_both(server, client, tmp_path):
+    _full_project(server)
+    server.faults["/memory?"] = status(500)
+    server.faults["conversations_v2"] = status(403)
+
+    result = client.projects.pull_all(tmp_path)
+
+    assert _reported(result) == [("project", P, "http"), ("project", P, "forbidden")]
+    assert [n.name for n in result.not_saved] == ["project.md", "Project"]
+    assert result["Project"].docs == {"notes.md": "created"}
+
+
+@pytest.mark.parametrize("failure", RUN_FAILURES)
+def test_a_project_file_can_still_stop_the_run(server, client, tmp_path, failure):
+    _full_project(server)
+    server.faults["/memory?"] = RUN_FAILURES[failure]
+
+    with pytest.raises(AuthError):
+        client.projects.pull_all(tmp_path)
+
+
+def test_projects_pull_returns_what_it_saved_when_the_project_file_fails(server, client, tmp_path):
+    _full_project(server)
+    server.faults["/memory?"] = status(500)
+
+    result = client.projects.pull(P, tmp_path)
+
+    assert _reported(result) == [("project", P, "http")]
+    assert result.docs == {"notes.md": "created"}
+
+
+def test_projects_pull_raises_when_the_whole_project_fails(server, client, tmp_path):
+    _full_project(server)
+    server.faults[f"/projects/{P}/docs"] = status(500)
+
+    with pytest.raises(RequestException):
+        client.projects.pull(P, tmp_path)
+
+
 def test_pull_all_says_which_projects_it_deleted(server, client, tmp_path):
     server.add_project("p1", "First")
     server.add_project("p2", "Second")
@@ -653,7 +760,9 @@ def test_projects_pull_reports_docs_and_conversations(server, client, tmp_path):
 
 def test_a_result_built_by_hand_keeps_working():
     assert ProjectPullResult(ok=True)
-    assert not ProjectPullResult(ok=False, error=RequestException("boom"))
+    failed = ProjectPullResult(ok=False, error=RequestException("boom"), uuid=P, name="Mine")
+    assert not failed
+    assert _reported(failed) == [("project", P, "network")]
 
 
 # --------------------------------------------------------------------------- privacy
@@ -757,6 +866,17 @@ def test_cli_exits_one_and_names_what_was_not_saved(server, tmp_path, monkeypatc
     err = capsys.readouterr().err
     assert "bad" in err
     assert "http" in err or "content missing" in err
+
+
+def test_cli_names_the_project_file_that_failed(server, tmp_path, monkeypatch, capsys):
+    _full_project(server)
+    server.faults["/memory?"] = status(500)
+
+    assert _run_cli(monkeypatch, "project", "pull", P, str(tmp_path)) == 1
+
+    captured = capsys.readouterr()
+    assert "[docs/created] notes.md" in captured.out
+    assert f"project project.md [{P}]: http (500)" in captured.err
 
 
 def test_cli_lists_both_projects_that_share_a_name(server, tmp_path, monkeypatch, capsys):
