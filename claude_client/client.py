@@ -7,6 +7,7 @@ Resource-namespaced, matching the shape of the official Anthropic SDK
     client.orgs             list orgs, chat-capable org ids
     client.projects         list/get/find/update, plus composite export/pull/pull_all
     client.docs             list/get/rm/push/pull within a project
+    client.files            list the files uploaded to a project (pulled by projects.pull)
     client.conversations    list/get/pull within a project; list_standalone/pull_standalone
                             for non-project chats, account-wide
     client.memory           read-only project + org memory
@@ -20,6 +21,7 @@ from ._transport import Transport
 from .resources import (
     ConversationsResource,
     DocsResource,
+    FilesResource,
     MemoryResource,
     OrgsResource,
     ScheduledTasksResource,
@@ -35,10 +37,15 @@ class ClaudeClient:
         self.orgs = OrgsResource(self._transport)
         self.docs = DocsResource(self._transport)
         self.conversations = ConversationsResource(self._transport)
+        self.files = FilesResource(self._transport)
         self.memory = MemoryResource(self._transport)
         self.scheduled_tasks = ScheduledTasksResource(self._transport)
         self.projects = ProjectsResource(
-            self._transport, docs=self.docs, conversations=self.conversations, memory=self.memory
+            self._transport,
+            docs=self.docs,
+            conversations=self.conversations,
+            files=self.files,
+            memory=self.memory,
         )
 
     @property
@@ -57,7 +64,7 @@ class ClaudeClient:
         A client pinned to the org that owns project_id.
 
         On a multi-org account, every project-scoped resource method (docs, conversations,
-        memory, projects.get/update) requires a pinned org — `org_id` raises
+        files, memory, projects.get/update) requires a pinned org — `org_id` raises
         `AmbiguousOrgError` otherwise. This is the one-call fix: it looks up the owning
         org via `projects.find_org()` (one round trip, walks every org on the account,
         not just chat-capable ones — broader is safer for a lookup) and returns a client

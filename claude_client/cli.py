@@ -65,10 +65,10 @@ def _count_saved(results: dict[str, str], suffix: str = "") -> int:
 def _report_gaps(result: PullReport | ProjectSyncResult | AccountPullResult) -> None:
     """
     End a pull command: list what isn't fully in the files, and exit 1 if anything wasn't
-    saved. A conversation saved with a mark in place of some content isn't a failure.
+    saved. What claude.ai has no way to give, and has a mark in its place, isn't a failure.
     """
     if result.unrendered:
-        print("Saved, but with something missing:", file=sys.stderr)
+        print("Left out, with a mark in its place:", file=sys.stderr)
         for item in result.unrendered:
             print(f"  {item}", file=sys.stderr)
     if result.not_saved:
@@ -119,6 +119,7 @@ def _project_pull(args: argparse.Namespace) -> None:
     )
     _print_pull_results(result.docs, "docs")
     _print_pull_results(result.conversations, "conversations")
+    _print_pull_results(result.files, "files")
     print(f"Pulled to {result.path}/")
     _report_gaps(result)
 
@@ -319,7 +320,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pr_export.set_defaults(func=_project_export)
 
     pr_pull = prsub.add_parser(
-        "pull", help="Pull project to a directory (project.md, docs/, conversations/)"
+        "pull", help="Pull project to a directory (project.md, docs/, conversations/, files/)"
     )
     pr_pull.add_argument("project_id")
     pr_pull.add_argument("output_dir")

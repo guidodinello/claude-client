@@ -47,6 +47,30 @@ class DocDict(TypedDict):
     estimated_token_count: NotRequired[int]
 
 
+class FileAssetDict(TypedDict):
+    url: str
+
+
+class ProjectFileDict(TypedDict):
+    """
+    A file uploaded to a project, which claude.ai keeps apart from its docs (verified live
+    on 2026-12-29).
+
+    What can be downloaded depends on `file_kind`. A "document" (a PDF) has its original at
+    `document_asset`. An "image" only has a preview, converted to webp. A "blob" (a
+    spreadsheet) has nothing: `path` is set, but no address that serves it is known.
+    """
+
+    file_kind: str
+    file_name: str
+    file_uuid: str
+    size_bytes: int
+    created_at: str
+    document_asset: NotRequired[FileAssetDict | None]
+    preview_asset: NotRequired[FileAssetDict | None]
+    preview_url: NotRequired[str | None]
+
+
 class ProjectImportDict(TypedDict):
     """Legacy-to-melange migration status of a project's memory."""
 
@@ -249,21 +273,22 @@ class ProjectExport:
 
 @dataclass(frozen=True, slots=True)
 class ProjectSyncResult:
-    """Result of syncing a project's docs and conversations to a local directory."""
+    """Result of syncing a project's docs, conversations and files to a local directory."""
 
     path: Path
     docs: PullReport
     conversations: PullReport
+    files: PullReport = field(default_factory=PullReport)
 
     @property
     def not_saved(self) -> list[NotSaved]:
-        """Every doc, conversation and image that couldn't be saved."""
-        return [*self.docs.not_saved, *self.conversations.not_saved]
+        """Every doc, conversation, image and file that couldn't be saved."""
+        return [*self.docs.not_saved, *self.conversations.not_saved, *self.files.not_saved]
 
     @property
     def unrendered(self) -> list[Unrendered]:
-        """What was left out of the conversations that were saved."""
-        return self.conversations.unrendered
+        """What was left out of saved conversations, and the files that can't be downloaded."""
+        return [*self.conversations.unrendered, *self.files.unrendered]
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,7 +300,7 @@ class ProjectPullResult:
     values as booleans keep working; `error` carries the exception so callers can make
     their own retry/backoff decision per project instead of the library absorbing it.
 
-    `docs` and `conversations` hold whatever was done, even if the pull failed later.
+    `docs`, `conversations` and `files` hold whatever was done, even if the pull failed later.
     """
 
     ok: bool
@@ -287,6 +312,7 @@ class ProjectPullResult:
     path: Path | None = None
     docs: PullReport = field(default_factory=PullReport)
     conversations: PullReport = field(default_factory=PullReport)
+    files: PullReport = field(default_factory=PullReport)
 
     def __bool__(self) -> bool:
         return self.ok
@@ -299,12 +325,17 @@ class ProjectPullResult:
             if self.error is None
             else [NotSaved.from_error(ItemKind.PROJECT, self.uuid, self.name, self.error)]
         )
-        return [*failed, *self.docs.not_saved, *self.conversations.not_saved]
+        return [
+            *failed,
+            *self.docs.not_saved,
+            *self.conversations.not_saved,
+            *self.files.not_saved,
+        ]
 
     @property
     def unrendered(self) -> list[Unrendered]:
-        """What was left out of the conversations that were saved."""
-        return self.conversations.unrendered
+        """What was left out of saved conversations, and the files that can't be downloaded."""
+        return [*self.conversations.unrendered, *self.files.unrendered]
 
 
 class AccountPullResult(dict[str, ProjectPullResult]):
@@ -327,5 +358,5 @@ class AccountPullResult(dict[str, ProjectPullResult]):
 
     @property
     def unrendered(self) -> list[Unrendered]:
-        """What was left out of the conversations that were saved, across every project."""
+        """What was left out with a mark in its place, across every project."""
         return [item for project in self.projects for item in project.unrendered]

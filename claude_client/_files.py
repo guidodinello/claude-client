@@ -1,6 +1,9 @@
-"""Writing pulled text to disk."""
+"""Writing what was pulled to disk."""
 
+import mimetypes
 from pathlib import Path
+
+_UNKNOWN_SUFFIX = ".bin"
 
 
 def save_text(dest: Path, content: str, *, force: bool = False) -> str:
@@ -19,3 +22,24 @@ def save_text(dest: Path, content: str, *, force: bool = False) -> str:
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(data)
     return "updated" if existed else "created"
+
+
+def save_download(dest: Path, content: bytes) -> None:
+    """
+    Write a downloaded file via a temp file then a rename, so "the file exists" reliably
+    means "fully downloaded". The temp file is dot-prefixed: no search for a copy finds it.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.part")
+    tmp.write_bytes(content)
+    tmp.replace(dest)
+
+
+def media_type(content_type: str) -> str:
+    """The media type of a content-type header, without its parameters."""
+    return content_type.split(";")[0].strip().lower()
+
+
+def suffix_for(content_type: str) -> str:
+    """The file extension for a content-type header."""
+    return mimetypes.guess_extension(media_type(content_type)) or _UNKNOWN_SUFFIX

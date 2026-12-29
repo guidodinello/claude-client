@@ -11,14 +11,15 @@ Python client for the Claude.ai web API — manage projects, sync files, and exp
 - List, get, push (upsert), remove, and pull knowledge docs
 - List, get, and pull conversations as Markdown files
 - Export a full project to a single Markdown file (title, description, instructions, memory, docs, conversations)
-- Pull a full project to a local directory (project.md, docs/, conversations/) — incremental by default, `--force` to always rewrite, `--prune` to delete local files/dirs removed on the web
+- Pull a full project to a local directory (project.md, docs/, conversations/, files/) — incremental by default, `--force` to always rewrite, `--prune` to delete local files/dirs removed on the web
 - Know what a pull could not save: every pull reports each item, with a reason for the ones that failed, and one bad item never stops the rest
 - Back up images uploaded to conversations, or returned by a tool in them, alongside them (`conversations/attachments/<conversation-uuid>/`), linked inline in the conversation's Markdown — only a compressed webp preview is available, not the original upload
+- Back up the files uploaded to a project (PDFs as uploaded, images as a converted copy), which claude.ai keeps apart from its docs, and name the ones it offers no download for, like spreadsheets (see [A project's uploaded files](#a-projects-uploaded-files))
 - Never lose content without a mark: long pasted texts are in the Markdown in full, and anything that can't be shown leaves a visible placeholder (see [What a conversation's Markdown holds](#what-a-conversations-markdown-holds))
 - Migrate a project's docs, conversations, and memory to another project — even across accounts/orgs
 - Back up melange memory (the per-entry project/profile memory) as a file tree per org
 - Run a Projects/Cowork scheduled task on demand (the "Ejecutar ahora" button)
-- Resource-namespaced Python client (`client.projects`, `client.docs`, `client.conversations`, `client.memory`, `client.orgs`, `client.scheduled_tasks`) and matching CLI
+- Resource-namespaced Python client (`client.projects`, `client.docs`, `client.conversations`, `client.files`, `client.memory`, `client.orgs`, `client.scheduled_tasks`) and matching CLI
 
 ## Installation
 
@@ -77,10 +78,10 @@ claude-client docs pull <project-id> ./local-docs/         # incremental; --forc
 # Export full project to a single markdown file
 claude-client project export <project-id> export.md
 
-# Pull a project to a directory (project.md, docs/, conversations/), incrementally
+# Pull a project to a directory (project.md, docs/, conversations/, files/), incrementally
 claude-client project pull <project-id> ./my-project/
 claude-client project pull <project-id> ./my-project/ --force
-claude-client project pull <project-id> ./my-project/ --prune  # also delete removed docs/conversations
+claude-client project pull <project-id> ./my-project/ --prune  # also delete removed docs/conversations/files
 
 # Migrate a project's docs, conversations, and memory to another project
 # (source/dest accept a bare project id or a full claude.ai project URL;
@@ -181,7 +182,7 @@ client.memory.pull("./memory/", prune=True)
 
 # Project composite operations
 markdown = client.projects.export(project_id)  # single markdown string
-client.projects.pull(project_id, "./my-project/")  # project.md, docs/, conversations/
+client.projects.pull(project_id, "./my-project/")  # project.md, docs/, conversations/, files/
 client.projects.pull(project_id, "./my-project/", prune=True)
 client.projects.pull_all("./all-projects/")  # every project, every org
 client.projects.pull_all("./all-projects/", prune=True)  # also remove deleted projects' dirs
@@ -194,16 +195,22 @@ failed = {name: result.error for name, result in results.items() if not result}
 # Projects can share a name, and a dict only shows the last one: .projects has them all.
 # .deleted lists the project directories removed by prune=True.
 for project in results.projects:
-    print(project.uuid, project.name, project.ok, project.docs, project.conversations)
+    print(project.uuid, project.name, project.ok)
+    print(project.docs, project.conversations, project.files)  # {name: status} each
 
 # What didn't make it? Every pull result has .not_saved, whatever the pull. A project can be
 # ok and still have a conversation in here.
 for item in results.not_saved:
     print(item.kind, item.id, item.name, item.cause, item.reason)
 
-# What was left out of the chats that were saved? See "What a conversation's Markdown holds".
+# What was left out, with a mark in its place? Parts of a saved chat (see "What a
+# conversation's Markdown holds") and project files claude.ai offers no download for.
+# item.id is the uuid of the chat or of the file.
 for item in results.unrendered:
-    print(item.conversation_id, item.name, item.part, item.type, item.count)
+    print(item.id, item.name, item.part, item.type, item.count)
+
+# The files uploaded to a project. Only projects.pull and pull_all save them.
+files = client.files.list(project_id)  # metadata only
 
 # Scheduled tasks (Claude Projects/Cowork "Programadas" tab, id from
 # claude.ai/scheduled-task/trig_...) — NOT Claude Code Routines, a separate product
@@ -231,25 +238,28 @@ remote id and the reason. `projects.pull` and `projects.pull_all` results carry 
 |---|---|
 | `created`, `updated`, `unchanged` | Saved: the local file matches the web |
 | `deleted` | Removed locally by `prune=True`, because it's gone on the web |
-| `not_saved` | A doc or conversation that failed, or a memory org whose listing is gone (404) though it had entries before |
+| `not_saved` | A doc, conversation or project file that failed, a project's files listing (`files/`) that failed, or a memory org whose listing is gone (404) though it had entries before |
 | `content_missing` | A doc the server listed without its content |
 | `failed` | An image or a memory file that failed |
 | `rejected` | A memory file with an unsafe path |
 
 An item that wasn't saved keeps its previous local copy, which is never pruned, and is tried
-again on the next run. The exception is a failed `--force` pull of a conversation or memory
-file that hasn't changed on the web: the next plain run reports it `unchanged` without
-fetching it, so repeat the `--force`. Reasons only hold codes and error names, never a token
-or any content.
+again on the next run. The exception is a failed `--force` pull of a conversation, memory file
+or project file that hasn't changed on the web: the next plain run reports it `unchanged`
+without fetching it, so repeat the `--force`. Reasons only hold codes and error names, never a
+token or any content.
 
 Some errors aren't about one item, so they raise instead: an invalid or expired token, a
-Cloudflare block, an unusable disk (full, read-only) and a failed listing. Any other 403 from
-claude.ai only costs the item it was for.
+Cloudflare block, an unusable disk (full, read-only) and a failed listing (except the one of a
+project's uploaded files, below). Any other 403 from claude.ai only costs the item it was for.
 
 A tool-result image that claude.ai refuses for good (its own 403, a 404 or a 410), or any image
 without a usable preview, is not a failure: it gets a placeholder and goes in `unrendered`. It
 isn't asked for again while the conversation is skipped as unchanged. The refusal isn't recorded,
 so whenever the conversation is fetched again, the image is asked for and reported again too.
+
+A failed listing of a project's uploaded files is one `not_saved` item too. The project's docs and
+conversations are saved, and nothing in its `files/` is touched.
 
 A project can also fail as a whole: if its details, its memory (`/memory`), its `project.md`,
 or its docs or conversations listing fails, what comes after that in the project isn't
@@ -273,14 +283,41 @@ as a placeholder:
 | A message whose parent is missing | In full, in a last section |
 
 The last three, and images that can't be had, are also in the pull result's `unrendered` list: one
-entry per conversation, part and type, with a count. The conversation itself is saved, so it
-keeps its `created` / `updated` status and isn't in `not_saved`. The CLI lists them on stderr and
-still exits 0. They're reported by the run that renders the conversation, not on every run; the
+entry per conversation, part and type, with a count, and the conversation's uuid in `id`. The
+conversation itself is saved, so it keeps its `created` / `updated` status and isn't in `not_saved`.
+The CLI lists them on stderr and still exits 0. They're reported by the run that renders the conversation, not on every run; the
 placeholder is the lasting record.
 
 `project export`, `conversations get` and `project migrate` write the same Markdown. They save
 no images, so each one shows as `[Image not downloaded: name]`, and they have no report. An
 unknown *field* inside a part of a known type isn't noticed.
+
+### A project's uploaded files
+
+claude.ai keeps the files uploaded to a project apart from its docs. `projects.pull` and
+`pull_all` save them in the project's `files/`. A project without any gets no folder.
+
+| In `files/` | What it is |
+|---|---|
+| `<file-uuid>-report.pdf` | The original, as it was uploaded |
+| `<file-uuid>-diagram.png.converted.webp` | A copy claude.ai converted: an image's original isn't offered |
+| `index.md` | Every file's real name, with a link to its copy or `[File not downloaded: name]` |
+
+- **Original or converted.** A file only counts as the original if claude.ai offers it as such and
+  its size is the one in the listing. Anything else is named `.converted`.
+- **Incremental.** An uploaded file never changes, so one that's on disk isn't downloaded again
+  (`--force` does). An unchanged project costs one extra request, plus one for each refused file.
+- **No download.** claude.ai offers none for some files, like spreadsheets, and may refuse others for
+  good (its own 403, a 404 or a 410). They're named in `index.md` and listed in `unrendered` on
+  **every** run, and the CLI still exits 0. A refused one is asked for again each time, so it's
+  saved if it ever works.
+- **Failures.** A timeout or a 5xx is `not_saved`, and tried again on the next run.
+- **Prune.** With `--prune`, a file that's gone on the web is deleted, unless a file with the same
+  name is listed and has no copy yet: it may be the same file, uploaded again.
+- **In a git repo.** Files are never rewritten, so git stores each one once. There's no size limit
+  here, but GitHub rejects a push with a file over 100 MB.
+
+`project export` and `project migrate` don't include these files.
 
 ### Upgrading an existing mirror
 
