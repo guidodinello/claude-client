@@ -114,7 +114,7 @@ class FakeClaude:
         self.files[uuid] = []
         return uuid
 
-    def add_doc(self, project: str, uuid: str, name: str, **content: str | None) -> None:
+    def add_doc(self, project: str, uuid: str, name: str, **content: object) -> None:
         """Pass `content=...`; leave it out for a doc the server lists without content."""
         self.docs[project].append({"uuid": uuid, "file_name": name, **content})
 

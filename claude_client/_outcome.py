@@ -130,7 +130,7 @@ def _describe(exc: Exception) -> tuple[FailureCause, str]:
 
 
 def printable(text: str) -> str:
-    """`text` with anything UTF-8 can't encode escaped, so printing or logging can't fail."""
+    """`text` with anything UTF-8 can't encode escaped, so writing it anywhere can't fail."""
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 

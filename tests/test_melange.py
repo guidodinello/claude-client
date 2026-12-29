@@ -305,25 +305,23 @@ def test_pull_stays_quiet_when_the_org_never_had_an_entry(server, client, tmp_pa
     assert results.not_saved == []
 
 
-@pytest.mark.parametrize(
-    ("entry", "cause"),
-    [
-        (("v2", None), "malformed"),
-        (("v2", "half \ud83d"), "malformed"),
-    ],
-)
-def test_pull_bad_content_fails_one_entry_and_keeps_its_copy(
-    server, client, tmp_path, entry, cause
-):
+def test_pull_bad_content_fails_one_entry_and_keeps_its_copy(server, client, tmp_path):
     server.orgs[ORG_ID] = {"/a.md": ("v1", "a"), "/b.md": ("v1", "b")}
     client.memory.pull(tmp_path)
-    server.orgs[ORG_ID] = {"/a.md": entry, "/b.md": ("v2", "new b")}
+    server.orgs[ORG_ID] = {"/a.md": ("v2", None), "/b.md": ("v2", "new b")}
 
     results = client.memory.pull(tmp_path, prune=True)
 
     assert results == {f"{ORG_ID}/a.md": "failed", f"{ORG_ID}/b.md": "updated"}
-    assert _reported(results) == [("memory", f"{ORG_ID}/a.md", cause)]
+    assert _reported(results) == [("memory", f"{ORG_ID}/a.md", "malformed")]
     assert _tree(tmp_path) == {f"{ORG_ID}/a.md": "a", f"{ORG_ID}/b.md": "new b"}
+
+
+def test_pull_saves_half_an_emoji_as_its_escape(server, client, tmp_path):
+    server.orgs[ORG_ID] = {"/a.md": ("v1", "half \ud83d")}
+
+    assert client.memory.pull(tmp_path) == {f"{ORG_ID}/a.md": "created"}
+    assert _tree(tmp_path) == {f"{ORG_ID}/a.md": r"half \ud83d"}
 
 
 def test_pull_name_the_disk_refuses_fails_one_entry(server, client, tmp_path):

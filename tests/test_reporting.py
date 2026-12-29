@@ -70,8 +70,8 @@ ITEM_FAILURES = {
         lambda s: s.conversations[BAD]["chat_messages"][0].update(content=None),
         "malformed",
     ),
-    "half an emoji": (
-        lambda s: s.conversations[BAD]["chat_messages"][0]["content"][0].update(text=HALF_EMOJI),
+    "content of an unknown shape": (
+        lambda s: s.conversations[BAD]["chat_messages"][0].update(content=7),
         "malformed",
     ),
 }
@@ -223,15 +223,23 @@ def test_an_untitled_failed_conversation_still_gets_a_name(server, client, tmp_p
     assert client.conversations.pull_standalone(tmp_path) == {"untitled-bad-chat.md": "not_saved"}
 
 
-def test_half_an_emoji_does_not_empty_the_good_copy(server, client, tmp_path):
-    server.add_chat(BAD, "bad", "first version")
-    client.conversations.pull_standalone(tmp_path)
-    before = (tmp_path / BAD_MD).read_bytes()
-    server.add_chat(BAD, "bad", HALF_EMOJI, updated_at="t2")
+def test_half_an_emoji_is_saved_as_its_escape_everywhere(server, client, tmp_path):
+    server.add_project(P)
+    server.projects[P]["description"] = f"project {HALF_EMOJI}"
+    server.add_doc(P, "d1", "notes.md", content=f"doc {HALF_EMOJI}")
+    server.add_chat(GOOD, f"good {HALF_EMOJI}", f"año {HALF_EMOJI}", project=P)
 
-    client.conversations.pull_standalone(tmp_path)
+    result = client.projects.pull_all(tmp_path)
+    again = client.projects.pull_all(tmp_path)
 
-    assert (tmp_path / BAD_MD).read_bytes() == before
+    assert result.not_saved == again.not_saved == []
+    out = tmp_path / "project"
+    assert r"project \ud83d" in (out / "project.md").read_text("utf-8")
+    assert (out / "docs" / "notes.md").read_text("utf-8") == r"doc \ud83d"
+    chat = (out / "conversations" / GOOD_MD).read_text("utf-8")
+    assert r"### good \ud83d" in chat
+    assert r"año \ud83d" in chat
+    assert set(again["Project"].docs.values()) == {"unchanged"}
 
 
 def test_a_local_file_cut_mid_character_is_rewritten(server, client, tmp_path):
@@ -447,7 +455,7 @@ def test_a_local_doc_cut_mid_character_is_rewritten(server, client, tmp_path):
     assert (tmp_path / "notes.md").read_text() == "ñ"
 
 
-@pytest.mark.parametrize("content", [{}, {"content": HALF_EMOJI}], ids=["missing", "malformed"])
+@pytest.mark.parametrize("content", [{}, {"content": 7}], ids=["missing", "malformed"])
 def test_prune_keeps_the_copy_of_a_doc_pushed_again_that_failed(server, client, tmp_path, content):
     """Pushing a doc again gives it a new uuid under the same name."""
     server.add_project(P)
@@ -473,7 +481,7 @@ def test_prune_keeps_both_names_of_a_doc_whose_rename_failed(server, client, tmp
     server.add_doc(P, "d2", "new.md", content="two")
     client.docs.pull(P, tmp_path)
     server.docs[P].clear()
-    server.add_doc(P, "d1", "new.md", content=HALF_EMOJI)
+    server.add_doc(P, "d1", "new.md", content=7)
 
     result = client.docs.pull(P, tmp_path, prune=True)
 
@@ -575,18 +583,6 @@ def test_an_odd_project_name_does_not_stop_the_account(server, client, tmp_path,
     assert list(result) == ["p1" if name is None else name, "Second"]
 
 
-def test_half_an_emoji_in_the_description_keeps_the_good_project_file(server, client, tmp_path):
-    server.add_project(P)
-    client.projects.pull_all(tmp_path)
-    before = (tmp_path / "project" / "project.md").read_bytes()
-    server.projects[P]["description"] = HALF_EMOJI
-
-    result = client.projects.pull_all(tmp_path)
-
-    assert _reported(result) == [("project", P, "malformed")]
-    assert (tmp_path / "project" / "project.md").read_bytes() == before
-
-
 def test_pull_all_says_which_projects_it_deleted(server, client, tmp_path):
     server.add_project("p1", "First")
     server.add_project("p2", "Second")
@@ -622,13 +618,14 @@ def test_reasons_never_carry_the_token_or_conversation_text(
     caplog.set_level(logging.DEBUG)
     leaky = f"{SECRET} sessionKey={TOKEN}"
     server.add_project(P)
-    server.add_chat("chat-a", "a", f"{leaky} {HALF_EMOJI}", project=P)
+    server.add_chat("chat-a", "a", project=P)
+    server.conversations["chat-a"]["chat_messages"][0]["content"] = leaky
     server.add_chat("chat-b", "b", project=P)
     server.faults["/chat-b?"] = RequestException(leaky)
     server.add_chat("chat-c", "c", project=P)
     server.faults["/chat-c?"] = FakeResponse(f'{{"{leaky}', 200)
     server.add_project("p2", "Second")
-    server.projects["p2"]["description"] = f"{leaky} {HALF_EMOJI}"
+    server.faults["project_uuid=p2"] = RequestException(leaky)
     server.add_project("p3", "Third")
     server.faults["/projects/p3/docs"] = RequestException(leaky)
     server.add_chat("chat-d", "d", project=P, files=[image("img-1")])
@@ -737,3 +734,16 @@ def test_cli_prints_a_name_that_is_not_valid_text(server, tmp_path, monkeypatch,
     captured = capsys.readouterr()
     assert "Pulled 0 file(s)" in captured.out
     assert r"half \ud83d" in captured.err
+
+
+def test_cli_export_and_get_write_half_an_emoji_as_its_escape(
+    server, tmp_path, monkeypatch, capsys
+):
+    server.add_project(P)
+    server.add_chat(GOOD, "good", f"half {HALF_EMOJI}", project=P)
+
+    assert _run_cli(monkeypatch, "project", "export", P, str(tmp_path / "out.md")) == 0
+    assert _run_cli(monkeypatch, "conversations", "get", P, GOOD) == 0
+
+    assert r"half \ud83d" in (tmp_path / "out.md").read_text("utf-8")
+    assert r"half \ud83d" in capsys.readouterr().out

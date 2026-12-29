@@ -4,7 +4,7 @@ import mimetypes
 from contextlib import suppress
 from pathlib import Path
 
-from ._outcome import stops_run
+from ._outcome import printable, stops_run
 
 _UNKNOWN_SUFFIX = ".bin"
 # Short and fixed: added to the real name, it would make a long one too long for the disk.
@@ -43,9 +43,10 @@ def save_text(dest: Path, content: str, *, force: bool = False) -> str:
     Write `content` to `dest` unless it's already there, and return the pull status:
     "created", "updated" or "unchanged" (never with force=True).
 
-    Compares bytes, so a local file that isn't valid UTF-8 is replaced instead of raising.
+    Half an emoji is written as its escape (see `printable`). Any other text is written as
+    it came. Compares bytes, so a local file that isn't valid UTF-8 is replaced instead of raising.
     """
-    data = content.encode("utf-8")
+    data = printable(content).encode("utf-8")
     existed = dest.exists()
     if existed and not force and _already_has(dest, data):
         return "unchanged"
