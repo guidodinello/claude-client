@@ -3,6 +3,7 @@
 import mimetypes
 from contextlib import suppress
 from pathlib import Path
+from stat import S_IMODE
 
 from ._outcome import printable, stops_run
 
@@ -11,16 +12,27 @@ _UNKNOWN_SUFFIX = ".bin"
 # Only one thread writes to a directory at a time, so it can't clash.
 _TEMP_NAME = ".claude-pull.part"
 
+_OWNER_READ_WRITE = 0o600
+_NEW_FILE_MODE = 0o666  # less the umask, like any new file
+
 
 def _write(dest: Path, data: bytes) -> None:
     """
     Write via a temp file then a rename, so `dest` is never half written: it's the old
     file or the new one. The temp file is dot-prefixed: no search for a copy finds it.
+
+    A file that is replaced keeps its permissions, plus the owner's to read and write it.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
+    mode = S_IMODE(dest.stat().st_mode) | _OWNER_READ_WRITE if dest.exists() else None
     tmp = dest.with_name(_TEMP_NAME)
+    tmp.unlink(missing_ok=True)
     try:
+        # Created, never opened: a link left there would lead the write somewhere else.
+        tmp.touch(mode=mode or _NEW_FILE_MODE, exist_ok=False)
         tmp.write_bytes(data)
+        if mode is not None:
+            tmp.chmod(mode)  # what the umask took away
         tmp.replace(dest)
     except BaseException:
         with suppress(OSError):  # the first error is the one worth raising

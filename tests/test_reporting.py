@@ -12,6 +12,7 @@ import pytest
 from curl_cffi.requests.exceptions import RequestException, Timeout
 
 from claude_client import AuthError, ClaudeClient, ProjectPullResult, cli
+from claude_client._files import _TEMP_NAME
 from claude_client._manifest import MANIFEST_NAME
 
 from .fake_claude import (
@@ -406,6 +407,29 @@ def test_a_local_file_without_read_permission_is_replaced(server, client, tmp_pa
     assert (tmp_path / "docs" / "notes.md").read_text() == "new"
     assert "# Project" in (tmp_path / "project.md").read_text()
     assert "hello" in chat.read_text()
+
+
+def test_a_rewritten_file_keeps_its_permissions(server, client, tmp_path):
+    server.add_project(P)
+    client.projects.pull(P, tmp_path)
+    (tmp_path / "project.md").chmod(0o600)
+
+    client.projects.pull(P, tmp_path)
+
+    assert (tmp_path / "project.md").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_link_left_where_the_temp_file_goes_is_not_followed(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "notes.md", content="a")
+    outside, out = tmp_path / "outside.txt", tmp_path / "docs"
+    outside.write_text("mine")
+    out.mkdir()
+    (out / _TEMP_NAME).symlink_to(outside)
+
+    assert client.docs.pull(P, out) == {"notes.md": "created"}
+    assert outside.read_text() == "mine"
+    assert not (out / "notes.md").is_symlink()
 
 
 def test_a_disk_that_cannot_be_read_still_stops_the_run(server, client, tmp_path):
