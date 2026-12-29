@@ -3,7 +3,6 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from curl_cffi import requests
 from logger import get_logger
 from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn
@@ -21,7 +20,7 @@ from ..models import (
     ProjectPullResult,
     ProjectSyncResult,
 )
-from ..render import render_project, render_project_metadata, slugify
+from ..render import conversation_filename, render_project, render_project_metadata, slugify
 from .conversations import ConversationsResource
 from .docs import DocsResource
 from .files import FilesResource
@@ -199,6 +198,9 @@ class ProjectsResource:
         Includes title, description, instructions, generated memory, controls,
         knowledge docs, and all conversations with their messages. The files uploaded to
         the project aren't included: only `pull` and `pull_all` save them.
+
+        A conversation that can't be fetched is left out and listed in `not_saved`, unless
+        the error stops the run (an expired token, a Cloudflare block): then it raises.
         """
         project = self.get(project_id)
         # docs.list() already returns full content per doc (verified live, same as
@@ -208,15 +210,11 @@ class ProjectsResource:
         memory_data = self._memory.get(project_id)
 
         conversations = []
+        report = PullReport()
         for conv in self._conversations.list(project_id):
-            try:
-                conversations.append(self._conversations.get(conv["uuid"]))
-            except requests.exceptions.RequestException as exc:
-                logger.warning(
-                    "Failed to fetch conversation %s for export, skipping: %s",
-                    conv.get("uuid", "unknown"),
-                    exc,
-                )
+            uuid = conv["uuid"]
+            with report.item(ItemKind.CONVERSATION, uuid, conversation_filename(conv)):
+                conversations.append(self._conversations.get(uuid))
 
         return ProjectExport(
             uuid=project_id,
@@ -229,10 +227,16 @@ class ProjectsResource:
             controls=memory_data.get("controls", []),
             docs=docs,
             conversations=conversations,
+            not_saved=report.not_saved,
         )
 
     def export(self, project_id: str) -> str:
-        """Render a project to a single markdown string (title, docs, and conversations)."""
+        """
+        Render a project to a single markdown string (title, docs, and conversations).
+
+        It has no way to say which conversations it couldn't fetch, besides the log: use
+        `export_data`, which lists them, and `render.render_project`.
+        """
         with Progress(
             SpinnerColumn(), TextColumn("{task.description}"), transient=True
         ) as progress:

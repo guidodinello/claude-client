@@ -1,13 +1,11 @@
 """Migrate a project's content from one Claude.ai account/org to another."""
 
-from curl_cffi import requests
-from logger import get_logger
 from rich.progress import track
 
+from ._outcome import ItemKind, PullReport, item_failure
 from .client import ClaudeClient
-from .render import conversation_to_markdown
-
-logger = get_logger(__name__)
+from .models import MigrationResult
+from .render import conversation_filename, conversation_to_markdown
 
 
 def migrate_project(
@@ -18,7 +16,7 @@ def migrate_project(
     *,
     include_conversations: bool = True,
     include_memory: bool = True,
-) -> dict[str, int]:
+) -> MigrationResult:
     """
     Copy a project's docs, metadata, conversations, and memory into another project.
 
@@ -27,7 +25,9 @@ def migrate_project(
     it's likewise uploaded as a doc snapshot rather than restored as live memory.
 
     Uses upsert semantics throughout, so re-running is safe and won't duplicate docs.
-    Returns a summary count per category.
+    Returns a summary count per category. A conversation that can't be fetched is left out
+    and listed in the result's `not_saved`, unless the error stops the run (an expired
+    token, a Cloudflare block). A failed upload always raises.
 
     Does no org scoping of its own — `source` and `dest` must already be pinned to
     the org that owns their respective project (e.g. via `ClaudeClient.for_project`
@@ -42,7 +42,7 @@ def migrate_project(
         # so skip the call entirely when the source has nothing to copy.
         dest.projects.update(dest_project_id, description=description, instructions=instructions)
 
-    counts = {"docs": 0, "conversations": 0, "memory": 0}
+    counts = MigrationResult()
 
     for meta in track(source.docs.list(source_project_id), description="Migrating docs…"):
         doc = source.docs.get(source_project_id, meta["uuid"])
@@ -51,20 +51,20 @@ def migrate_project(
 
     if include_conversations:
         convs = source.conversations.list(source_project_id)
+        report = PullReport()
         for conv_meta in track(convs, description="Migrating conversations…"):
+            uuid = conv_meta["uuid"]
             try:
-                conv = source.conversations.get(conv_meta["uuid"])
-            except requests.exceptions.RequestException as exc:
-                logger.warning(
-                    "Failed to fetch conversation %s, skipping: %s",
-                    conv_meta.get("uuid", "unknown"),
-                    exc,
-                )
+                conv = source.conversations.get(uuid)
+            except Exception as exc:
+                name = conversation_filename(conv_meta)
+                report.fail(item_failure(ItemKind.CONVERSATION, uuid, name, exc))
                 continue
             content = conversation_to_markdown(conv)
             file_name = f"Conversation - {conv.get('name', 'Untitled')}"
             dest.docs.push_content(dest_project_id, content, file_name)
             counts["conversations"] += 1
+        counts.not_saved = report.not_saved
 
     if include_memory:
         memory = source.memory.get(source_project_id).get("memory", "")

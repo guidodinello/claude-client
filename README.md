@@ -305,8 +305,11 @@ The CLI lists them on stderr and still exits 0. They're reported by the run that
 placeholder is the lasting record.
 
 `project export`, `conversations get` and `project migrate` write the same Markdown. They save
-no images, so each one shows as `[Image not downloaded: name]`, and they have no report. An
-unknown *field* inside a part of a known type isn't noticed.
+no images, so each one shows as `[Image not downloaded: name]`, and they don't report what's
+unrendered. `project export` and `project migrate` do name each conversation they couldn't fetch:
+the CLI writes the rest, lists them on stderr and exits 1; in Python they're in the `not_saved` of
+`export_data` and `migrate_project` (`export` only returns the text). An unknown *field* inside a
+part of a known type isn't noticed.
 
 ### A project's uploaded files
 

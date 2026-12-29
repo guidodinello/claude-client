@@ -11,9 +11,17 @@ from unittest.mock import patch
 import pytest
 from curl_cffi.requests.exceptions import RequestException, Timeout
 
-from claude_client import AuthError, ClaudeClient, ProjectPullResult, cli
+from claude_client import (
+    AuthError,
+    ClaudeClient,
+    ProjectPullResult,
+    UploadError,
+    cli,
+    migrate_project,
+)
 from claude_client._files import _TEMP_NAME
 from claude_client._manifest import MANIFEST_NAME
+from claude_client.resources.docs import DocsResource
 
 from .fake_claude import (
     CLOUDFLARE,
@@ -998,3 +1006,111 @@ def test_cli_export_and_get_write_half_an_emoji_as_its_escape(
 
     assert r"half \ud83d" in (tmp_path / "out.md").read_text("utf-8")
     assert r"half \ud83d" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------- export, migrate
+
+
+def _two_chats_one_broken(server, fault) -> None:
+    server.add_project(P)
+    server.add_chat(BAD, "bad", "lost words", project=P)
+    server.add_chat(GOOD, "good", "kept words", project=P)
+    server.faults[f"/{BAD}?"] = fault
+
+
+CHAT_FAULTS = {
+    "500": (status(500), "http"),
+    "403": (status(403), "forbidden"),
+    "timeout": (Timeout("slow", 28), "network"),
+    "malformed": (MALFORMED, "malformed"),
+}
+
+
+@pytest.mark.parametrize("failure", CHAT_FAULTS)
+def test_export_names_the_chat_it_could_not_fetch(server, client, failure):
+    fault, cause = CHAT_FAULTS[failure]
+    _two_chats_one_broken(server, fault)
+
+    data = client.projects.export_data(P)
+
+    assert _reported(data) == [("conversation", BAD, cause)]
+    assert [chat["uuid"] for chat in data.conversations] == [GOOD]
+    assert "kept words" in client.projects.export(P)
+
+
+def test_cli_export_writes_what_it_has_and_exits_one(server, tmp_path, monkeypatch, capsys):
+    _two_chats_one_broken(server, status(500))
+
+    assert _run_cli(monkeypatch, "project", "export", P, str(tmp_path / "out.md")) == 1
+
+    assert "kept words" in (tmp_path / "out.md").read_text()
+    captured = capsys.readouterr()
+    assert "Exported to" in captured.out
+    assert f"conversation {BAD_MD} [{BAD}]: http (500)" in captured.err
+
+
+@pytest.fixture()
+def uploads(monkeypatch):
+    """What `docs.push_content` was asked to upload, as {name: content}."""
+    pushed: dict[str, str] = {}
+
+    def push_content(_self, _project_id: str, content: str, name: str) -> None:
+        pushed[name] = content
+
+    monkeypatch.setattr(DocsResource, "push_content", push_content)
+    return pushed
+
+
+@pytest.mark.parametrize("failure", CHAT_FAULTS)
+def test_migrate_names_the_chat_it_could_not_fetch(server, client, uploads, failure):
+    fault, cause = CHAT_FAULTS[failure]
+    _two_chats_one_broken(server, fault)
+
+    result = migrate_project(client, P, client, "p2")
+
+    assert _reported(result) == [("conversation", BAD, cause)]
+    assert result == {"docs": 0, "conversations": 1, "memory": 0}
+    assert list(uploads) == ["Conversation - good"]
+
+
+def test_migrate_stops_when_the_destination_refuses_an_upload(server, client, monkeypatch):
+    server.add_project(P)
+    server.add_chat(GOOD, "good", project=P)
+
+    def refuse(*_args) -> None:
+        raise UploadError("refused")
+
+    monkeypatch.setattr(DocsResource, "push_content", refuse)
+
+    with pytest.raises(UploadError):
+        migrate_project(client, P, client, "p2")
+
+
+@pytest.mark.parametrize("failure", RUN_FAILURES)
+def test_an_expired_token_stops_export_and_migrate(server, client, uploads, failure):
+    _two_chats_one_broken(server, RUN_FAILURES[failure])
+
+    with pytest.raises(AuthError):
+        client.projects.export_data(P)
+    with pytest.raises(AuthError):
+        migrate_project(client, P, client, "p2")
+
+
+@pytest.mark.parametrize("something_failed", [False, True])
+def test_cli_migrate_exits_one_only_if_a_chat_is_missing(
+    server, uploads, monkeypatch, capsys, something_failed
+):
+    source, dest = (f"00000000-0000-4000-8000-00000000000{number}" for number in (1, 2))
+    server.add_project(source)
+    server.add_project(dest, "Destination")
+    server.add_chat(BAD, "bad", project=source)
+    if something_failed:
+        server.faults[f"/{BAD}?"] = status(500)
+
+    tokens = ("--source-token", TOKEN, "--dest-token", TOKEN)
+    code = _run_cli(monkeypatch, "project", "migrate", source, dest, *tokens)
+
+    assert code == int(something_failed)
+    captured = capsys.readouterr()
+    assert f"{int(not something_failed)} conversation(s)" in captured.out
+    assert (BAD in captured.err) == something_failed

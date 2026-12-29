@@ -7,13 +7,14 @@ import sys
 from pathlib import Path
 
 from logger import init_logging
+from rich.progress import Progress, SpinnerColumn, TextColumn
 
-from ._outcome import SAVED_STATUSES, PullReport, printable
+from ._outcome import SAVED_STATUSES, NotSaved, PullReport, printable
 from .client import ClaudeClient
 from .exceptions import AuthError, NotFoundError, UploadError
 from .migrate import migrate_project
 from .models import AccountPullResult, ProjectSyncResult, is_archived
-from .render import conversation_to_markdown
+from .render import conversation_to_markdown, render_project
 
 _PROJECT_URL_RE = re.compile(r"([0-9a-f-]{36})/?$", re.IGNORECASE)
 
@@ -71,9 +72,13 @@ def _report_gaps(result: PullReport | ProjectSyncResult | AccountPullResult) -> 
         print("Incomplete or out of place (not a failure):", file=sys.stderr)
         for item in result.unrendered:
             print(f"  {item}", file=sys.stderr)
-    if result.not_saved:
-        print(f"{len(result.not_saved)} item(s) not saved:", file=sys.stderr)
-        for item in result.not_saved:
+    _exit_if_not_saved(result.not_saved)
+
+
+def _exit_if_not_saved(not_saved: list[NotSaved]) -> None:
+    if not_saved:
+        print(f"{len(not_saved)} item(s) not saved:", file=sys.stderr)
+        for item in not_saved:
             print(f"  {item}", file=sys.stderr)
         sys.exit(1)
 
@@ -104,12 +109,15 @@ def _project_show(args: argparse.Namespace) -> None:
 
 def _project_export(args: argparse.Namespace) -> None:
     client = _client(args, args.project_id)
-    markdown = client.projects.export(args.project_id)
+    with Progress(SpinnerColumn(), TextColumn("{task.description}"), transient=True) as progress:
+        progress.add_task("Exporting project…")
+        data = client.projects.export_data(args.project_id)
     out = Path(args.output_file)
     if out.is_dir():
         out = out / f"{args.project_id}.md"
-    out.write_text(printable(markdown), encoding="utf-8")
+    out.write_text(printable(render_project(data)), encoding="utf-8")
     print(f"Exported to {out}")
+    _exit_if_not_saved(data.not_saved)
 
 
 def _project_pull(args: argparse.Namespace) -> None:
@@ -152,6 +160,7 @@ def _project_migrate(args: argparse.Namespace) -> None:
         f"Migrated {counts['docs']} doc(s), {counts['conversations']} conversation(s), "
         f"{counts['memory']} memory snapshot(s) to project {dest_pid}."
     )
+    _exit_if_not_saved(counts.not_saved)
 
 
 # -------------------------------------------------------------- scheduled task
