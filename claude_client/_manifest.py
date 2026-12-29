@@ -15,6 +15,8 @@ from pathlib import Path
 
 from logger import get_logger
 
+from .exceptions import NotFoundError
+
 logger = get_logger(__name__)
 
 MANIFEST_NAME = ".claude-pull-manifest.json"
@@ -64,6 +66,32 @@ def load(directory: Path) -> dict[str, ManifestEntry]:
             backup,
         )
         return {}
+
+
+def _has_a_backup(directory: Path) -> bool:
+    """
+    True if something was pulled into `directory` before. Only looks: unlike `load`, it
+    leaves a corrupt manifest where it is, and counts it, since something wrote it.
+    """
+    try:
+        return json.loads((directory / MANIFEST_NAME).read_bytes()) != {}
+    except FileNotFoundError:
+        return False
+    except ValueError:
+        return True
+
+
+def check_no_orgs(directory: Path) -> None:
+    """
+    For a pull that found no organization to list, so it knows nothing about what's on the
+    web: raise if `directory` has a backup, which is suspicious, else only warn.
+
+    Either way the pull must end there. Going on would read as "everything was deleted".
+    """
+    problem = "This account has no organization with chats"
+    if _has_a_backup(directory):
+        raise NotFoundError(f"{problem}, but {directory} has a backup. Nothing was changed.")
+    logger.warning("%s: nothing to pull into %s", problem, directory)
 
 
 def _entry_from_json(raw: dict) -> ManifestEntry:

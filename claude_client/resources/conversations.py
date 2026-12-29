@@ -522,8 +522,15 @@ class ConversationsResource:
         than skipping that org — deliberately simpler, matching how `self.list()` is allowed
         to propagate elsewhere in this SDK. Revisit only if a real multi-org account hits
         this in practice.
+
+        If the account has no chat-capable org, nothing is written or pruned: it raises
+        NotFoundError if `out_dir` has a backup already, else it warns and returns empty.
         """
         out = Path(out_dir)
+        org_ids = self._t.chat_capable_org_ids()
+        if not org_ids:
+            _manifest.check_no_orgs(out)
+            return PullReport()
         out.mkdir(parents=True, exist_ok=True)
 
         report = PullReport()
@@ -531,7 +538,7 @@ class ConversationsResource:
         previous: dict[str, _manifest.ManifestEntry] = {}
         conv_metas: list[ConversationDict] = []
         with Progress() as progress:
-            for org_id in self._t.chat_capable_org_ids():
+            for org_id in org_ids:
                 scoped = type(self)(self._t.scoped(org_id))
                 listed = scoped.list_standalone()
                 conv_metas.extend(listed)

@@ -397,8 +397,14 @@ class ProjectsResource:
         pruned, even with prune=True. Two projects that would slugify to the same
         directory name (e.g. same name in different orgs) are disambiguated with a
         uuid suffix so neither's pull overwrites the other's mirror.
+
+        If the account has no chat-capable org, nothing is written or pruned: it raises
+        NotFoundError if `out_dir` has a backup already, else it warns and returns empty.
         """
         out_root = Path(out_dir)
+        if not self._t.chat_capable_org_ids():
+            _manifest.check_no_orgs(out_root)
+            return AccountPullResult()
         projects = self.list()
         out_root.mkdir(parents=True, exist_ok=True)
         previous = _manifest.load(out_root)
