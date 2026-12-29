@@ -16,6 +16,7 @@ from curl_cffi.requests.exceptions import HTTPError
 ORG = "org-1"
 ROOT_MESSAGE = "00000000-0000-4000-8000-000000000000"
 IMAGE_BYTES = b"RIFF fake webp"
+PDF_BYTES = b"%PDF fake \xff\x00"
 _JSON = {"content-type": "application/json"}
 
 
@@ -88,6 +89,8 @@ class FakeClaude:
         self.projects: dict[str, dict] = {}
         self.docs: dict[str, list[dict]] = {}
         self.conversations: dict[str, dict] = {}
+        self.files: dict[str, list[dict]] = {}  # uploaded to a project
+        self.file_bodies: dict[str, bytes] = {}
         # {org: {path: (version, content)}}; an org that is absent answers 404.
         self.memory: dict[str, dict[str, tuple[str, str | None]]] = {ORG: {}}
         self.faults: dict[str, Exception | FakeResponse] = {}
@@ -95,6 +98,7 @@ class FakeClaude:
         self.token_dies_at: str | None = None
         self.token_is_dead = False
         self.requested: list[str] = []  # every URL asked for, in order
+        self.timeouts: dict[str, float] = {}  # the one each URL was last asked for with
 
     def add_project(self, uuid: str, name: str | None = "Project", *, org: str = ORG) -> str:
         self.projects[uuid] = {
@@ -105,11 +109,45 @@ class FakeClaude:
             "prompt_template": "",
         }
         self.docs[uuid] = []
+        self.files[uuid] = []
         return uuid
 
     def add_doc(self, project: str, uuid: str, name: str, **content: str | None) -> None:
         """Pass `content=...`; leave it out for a doc the server lists without content."""
         self.docs[project].append({"uuid": uuid, "file_name": name, **content})
+
+    def add_file(
+        self,
+        project: str,
+        uuid: str,
+        name: str | None,
+        *,
+        kind: str = "document",
+        body: bytes = PDF_BYTES,
+        **fields: object,
+    ) -> None:
+        """
+        A file uploaded to a project. A "document" has its original to download, an "image"
+        only a preview, and a "blob" nothing. `fields` replace what the listing says of it.
+        """
+        base = f"/api/{ORG}/files/{uuid}"
+        document = {"url": f"{base}/document_pdf"} if kind == "document" else None
+        preview = {"url": f"{base}/preview"} if kind == "image" else None
+        self.file_bodies[uuid] = body
+        self.files[project].append(
+            {
+                "file_kind": kind,
+                "file_name": name,
+                "file_uuid": uuid,
+                "uuid": uuid,
+                "size_bytes": len(body),
+                "path": f"/synthetic/path/{uuid}",
+                "document_asset": document,
+                "preview_asset": preview,
+                "preview_url": preview and preview["url"],
+                **fields,
+            }
+        )
 
     def add_chat(
         self,
@@ -141,9 +179,13 @@ class FakeClaude:
     @contextmanager
     def serve(self) -> Iterator[Self]:
         with patch("claude_client._transport.requests") as http:
-            http.get.side_effect = lambda url, **_kw: self._answer(url, None)
+            http.get.side_effect = self._get
             http.post.side_effect = lambda url, *, data, **_kw: self._answer(url, json.loads(data))
             yield self
+
+    def _get(self, url: str, *, timeout: float, **_kw: object) -> FakeResponse:
+        self.timeouts[url] = timeout
+        return self._answer(url, None)
 
     def _answer(self, url: str, payload: dict | None) -> FakeResponse:
         def asks_for(fragment: str) -> bool:
@@ -166,6 +208,9 @@ class FakeClaude:
             )
         if re.fullmatch(r"[^/]+/files/[^/]+/preview", path):
             return FakeResponse(IMAGE_BYTES, 200, {"content-type": "image/webp"})
+        if document := re.fullmatch(r"[^/]+/files/([^/]+)/document_pdf", path):
+            body = self.file_bodies[document[1]]
+            return FakeResponse(body, 200, {"content-type": "application/pdf"})
         _, org, *rest = path.split("/")
         match rest:
             case ["projects"]:
@@ -174,6 +219,8 @@ class FakeClaude:
                 return FakeResponse.of(self.projects[project])
             case ["projects", project, "docs"]:
                 return FakeResponse.of(self.docs[project])
+            case ["projects", project, "files"]:
+                return FakeResponse.of(self.files[project])
             case ["projects", project, "conversations_v2"]:
                 chats = [c for c in self.conversations.values() if c["project_uuid"] == project]
                 return FakeResponse.of({"data": chats, "pagination": {"has_more": False}})

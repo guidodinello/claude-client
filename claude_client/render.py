@@ -7,7 +7,7 @@ it (see `render_conversation`).
 
 import re
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
@@ -32,8 +32,8 @@ _IMAGE_KIND = "image"
 _BLOB_KIND = "blob"
 _MESSAGE_FILE_KEYS = ("files", "files_v2", "attachments")
 
-# The only addresses an image is ever downloaded from: a path in claude.ai's own API.
-_PREVIEW_URL_PREFIX = "/api/"
+# The only addresses a file is ever downloaded from: a path in claude.ai's own API.
+_DOWNLOAD_PREFIX = "/api/"
 # A file's uuid becomes part of a file name, so it must not be able to leave its directory.
 _SAFE_FILE_UUID = re.compile(r"[\w-]{1,100}", re.ASCII)
 # A type is copied to the report and the log, so anything that could be content is left out.
@@ -67,11 +67,32 @@ def _text_field(part: object, key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def is_safe_address(url: str) -> bool:
+    """
+    True if a listed address is one of claude.ai's own, relative to its origin.
+
+    The session cookie goes with every download, so nothing else may ever be requested.
+    """
+    return url.startswith(_DOWNLOAD_PREFIX)
+
+
+def is_safe_file_uuid(uuid: str) -> bool:
+    """True if a listed file's uuid can be part of a file name."""
+    return bool(_SAFE_FILE_UUID.fullmatch(uuid))
+
+
 def is_downloadable(image: ChatFileDict | ToolResultItemDict) -> bool:
     """True if the image has a preview that is safe to ask claude.ai for, and to save."""
-    return _text_field(image, "preview_url").startswith(_PREVIEW_URL_PREFIX) and bool(
-        _SAFE_FILE_UUID.fullmatch(_text_field(image, "file_uuid"))
+    return is_safe_address(_text_field(image, "preview_url")) and is_safe_file_uuid(
+        _text_field(image, "file_uuid")
     )
+
+
+def plain_type(kind: object) -> str:
+    """`kind` if it's a plain name, safe to report and log, else "unknown"."""
+    if isinstance(kind, str) and _PLAIN_TYPE.fullmatch(kind):
+        return kind
+    return _UNKNOWN_TYPE
 
 
 def _parts(value: object) -> list:
@@ -134,13 +155,36 @@ def tool_images(msg: ChatMessageDict) -> list[ToolResultItemDict]:
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class IndexedFile:
+    """A file uploaded to a project: `saved_as` is its copy's name, None if it has none."""
+
+    name: str
+    saved_as: str | None
+    converted: bool = False
+
+
+def render_file_index(files: Iterable[IndexedFile]) -> str:
+    """The `index.md` of a project's `files/`: every file's real name, and where it is."""
+    lines = ["# Files uploaded to this project\n"]
+    for file in files:
+        name = file.name or "unnamed"
+        if file.saved_as is None:
+            lines.append(f"- {_not_downloaded('File', name)}")
+        else:
+            note = " (converted copy, not the original)" if file.converted else ""
+            lines.append(f"- [{_label(name)}]({file.saved_as}){note}")
+    return "\n".join(lines) + "\n"
+
+
 # ------------------------------------------------------------- one message to markdown
 
 
 def _label(text: str) -> str:
     """`text` made safe to go between square brackets, on one line."""
-    one_line = re.sub(r"\s*[\r\n]+\s*", " ", printable(text))
-    return re.sub(r"([\[\]])", r"\\\1", one_line)
+    one_line = re.sub(r"\s*[\r\n]+\s*", " ", text)
+    # The backslash too, or one before a bracket would undo the bracket's own escape.
+    return printable(re.sub(r"([\\\[\]])", r"\\\1", one_line))
 
 
 def _not_downloaded(kind: str, name: str) -> str:
@@ -275,7 +319,7 @@ class _MessageFormatter:
 
     def not_shown(self, part: UnrenderedPart, kind: str, name: str = "") -> str:
         """Count a part this module doesn't understand, and return the mark it leaves."""
-        kind = kind if _PLAIN_TYPE.fullmatch(kind) else _UNKNOWN_TYPE
+        kind = plain_type(kind)
         self.unrendered[part, kind] += 1
         suffix = f" ({_label(name)})" if name else ""
         return f'[Not shown: {part} of type "{kind}"{suffix}]'

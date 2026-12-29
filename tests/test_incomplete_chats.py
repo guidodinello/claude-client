@@ -68,7 +68,7 @@ def _age_manifest(directory: Path) -> None:
 
 
 def _unrendered(result) -> list[tuple[str, str, str, int]]:
-    return [(u.conversation_id, str(u.part), u.type, u.count) for u in result.unrendered]
+    return [(u.id, str(u.part), u.type, u.count) for u in result.unrendered]
 
 
 def _previews(server) -> list[str]:

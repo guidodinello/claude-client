@@ -36,6 +36,7 @@ class ItemKind(StrEnum):
     CONVERSATION = "conversation"
     IMAGE = "image"
     MEMORY = "memory"
+    FILE = "file"
 
 
 class FailureCause(StrEnum):
@@ -50,7 +51,10 @@ class FailureCause(StrEnum):
 
 
 class UnrenderedPart(StrEnum):
-    """The kinds of thing in a conversation that can be left out of its markdown."""
+    """
+    The kinds of thing an `Unrendered` can be about: `PROJECT_FILE` is a file uploaded to a
+    project, the others are parts of a conversation.
+    """
 
     BLOCK = "block"
     RESULT_ITEM = "tool result item"
@@ -58,6 +62,7 @@ class UnrenderedPart(StrEnum):
     FILE = "file"
     IMAGE = "image"
     MESSAGE = "message"
+    PROJECT_FILE = "project file"
 
 
 class MessageGap(StrEnum):
@@ -163,16 +168,21 @@ class NotSaved:
 @dataclass(frozen=True, slots=True)
 class Unrendered:
     """
-    Parts of one saved conversation that its markdown doesn't show as they are.
+    Something that isn't on disk as it is on claude.ai, though nothing failed: it can't be
+    shown or downloaded, or it's shown out of place.
 
-    The conversation itself was saved, and the markdown has a mark for each part. One of
+    For a conversation, `id` is its uuid and `name` its key in the pull's results. The
+    conversation itself was saved, and its markdown has each part or a mark for it. One of
     these stands for every part of the same kind and type: `count` says how many.
 
-    `name` is the conversation's key in the pull's results. `type` is what claude.ai calls
-    the part, or "unknown" if that isn't a plain name. For a message it's a `MessageGap`.
+    For a file uploaded to a project (`PROJECT_FILE`), `id` is the file's uuid and `name`
+    what it's called on claude.ai. Its mark is in the `index.md` of the project's `files/`.
+
+    `type` is what claude.ai calls the part, or "unknown" if that isn't a plain name. For a
+    message it's a `MessageGap`.
     """
 
-    conversation_id: str
+    id: str
     name: str
     part: UnrenderedPart
     type: str
@@ -186,10 +196,12 @@ class Unrendered:
                 return f"{self.count} message(s) {_MESSAGE_GAP_REASONS[MessageGap(self.type)]}"
             case UnrenderedPart.IMAGE:
                 return f"{self.count} image(s) that could not be downloaded from claude.ai"
+            case UnrenderedPart.PROJECT_FILE:
+                return f'file of type "{self.type}" that could not be downloaded from claude.ai'
         return f'{self.count} {self.part}(s) of type "{self.type}" not shown'
 
     def __str__(self) -> str:
-        return printable(f"{self.name} [{self.conversation_id}]: {self.reason}")
+        return printable(f"{self.name} [{self.id}]: {self.reason}")
 
 
 def log_frames(what: object, exc: Exception) -> None:
@@ -221,8 +233,9 @@ class PullReport(dict[str, str]):
     `not_saved` is the complete list, by remote id. Two items can share a name, and then
     the dict only shows the last one.
 
-    `unrendered` lists what was left out of conversations that were saved. It's filled by
-    the run that renders the conversation, not by later ones that skip it as unchanged.
+    `unrendered` lists what's incomplete or out of place though nothing failed. What a
+    conversation has of that is listed by the run that renders it, not by later ones that
+    skip it as unchanged. A project's file that can't be downloaded is listed by every run.
     """
 
     def __init__(self) -> None:
@@ -236,7 +249,7 @@ class PullReport(dict[str, str]):
         self.not_saved.append(item)
 
     def note_unrendered(self, item: Unrendered) -> None:
-        logger.warning("Saved with something missing: %s", item)
+        logger.warning("Incomplete or out of place: %s", item)
         self.unrendered.append(item)
 
     @contextmanager

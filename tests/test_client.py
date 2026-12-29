@@ -1785,9 +1785,11 @@ def test_projects_pull(mock_req, client, tmp_path):
         _mock_response([DOC_FULL]),  # list_docs (content included)
         _mock_response(CONV_PAGE_RESPONSE),  # list_conversations
         _mock_response(CONVERSATION_DETAIL),  # get_conversation
+        _mock_response([]),  # list_files
     ]
 
     result = client.projects.pull(PROJECT_ID, tmp_path / "export")
+    assert result.not_saved == []
 
     out = result.path
     assert out == tmp_path / "export"
@@ -1816,9 +1818,11 @@ def test_projects_pull_is_incremental(mock_req, client, tmp_path):
         _mock_response([DOC_FULL]),
         _mock_response(CONV_PAGE_RESPONSE),
         _mock_response(CONVERSATION_DETAIL),
+        _mock_response([]),  # list_files
     ]
     mock_req.get.side_effect = responses
-    client.projects.pull(PROJECT_ID, tmp_path / "export")
+    result = client.projects.pull(PROJECT_ID, tmp_path / "export")
+    assert result.not_saved == []
 
     # Second pull: identical content on the web side.
     mock_req.get.side_effect = [
@@ -1826,8 +1830,10 @@ def test_projects_pull_is_incremental(mock_req, client, tmp_path):
         _mock_response(MEMORY_RESPONSE),
         _mock_response([DOC_FULL]),
         _mock_response(CONV_PAGE_RESPONSE),
+        _mock_response([]),  # list_files
     ]
     result = client.projects.pull(PROJECT_ID, tmp_path / "export")
+    assert result.not_saved == []
 
     assert result.docs == {"notes.md": "unchanged"}
     assert result.conversations == {"test-chat-conv-uui.md": "unchanged"}
@@ -1848,13 +1854,16 @@ def test_projects_pull_all_multi_org(mock_req, client, tmp_path):
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),  # list_docs
         _mock_response(empty_conv_page),  # list_conversations
+        _mock_response([]),  # list_files
         _mock_response(project_b),  # pull proj-b: get_project
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
     ]
 
     results = client.projects.pull_all(tmp_path)
+    assert results.not_saved == []
 
     assert results["Project A"].ok is True
     assert results["Project B"].ok is True
@@ -1881,14 +1890,17 @@ def test_projects_pull_all_uses_one_shared_progress_with_per_project_labels(
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
         _mock_response(project_b),
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
     ]
     mock_progress = mock_progress_cls.return_value.__enter__.return_value
 
-    client.projects.pull_all(tmp_path)
+    results = client.projects.pull_all(tmp_path)
+    assert results.not_saved == []
 
     # One Progress context for the entire run — not one per project.
     mock_progress_cls.assert_called_once()
@@ -1911,9 +1923,11 @@ def test_projects_pull_all_one_failure_does_not_abort_others(mock_req, client, t
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
     ]
 
     results = client.projects.pull_all(tmp_path)
+    assert results["Project B"].not_saved == []
 
     assert results["Project A"].ok is False
     assert isinstance(results["Project A"].error, RequestException)
@@ -1943,9 +1957,11 @@ def test_projects_pull_all_surfaces_exception_per_project(mock_req, client, tmp_
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
     ]
 
     results = client.projects.pull_all(tmp_path)
+    assert results["Project B"].not_saved == []
 
     assert results["Project A"].error is boom
     assert results["Project B"].error is None
@@ -1964,12 +1980,15 @@ def test_projects_pull_all_prune_removes_deleted_project_dir(mock_req, client, t
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
         _mock_response(project_b),
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
     ]
-    client.projects.pull_all(tmp_path)
+    results = client.projects.pull_all(tmp_path)
+    assert results.not_saved == []
     assert (tmp_path / "project-a").exists()
     assert (tmp_path / "project-b").exists()
 
@@ -1980,8 +1999,10 @@ def test_projects_pull_all_prune_removes_deleted_project_dir(mock_req, client, t
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
     ]
     results = client.projects.pull_all(tmp_path, prune=True)
+    assert results.not_saved == []
 
     assert results["Project B"].ok is True
     assert not (tmp_path / "project-a").exists()
@@ -2001,12 +2022,15 @@ def test_projects_pull_all_does_not_prune_dir_of_failed_project(mock_req, client
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
         _mock_response(project_b),
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
     ]
-    client.projects.pull_all(tmp_path)
+    results = client.projects.pull_all(tmp_path)
+    assert results.not_saved == []
 
     # Both projects still listed remotely, but Project A's own pull fails this run.
     mock_req.get.side_effect = [
@@ -2016,8 +2040,10 @@ def test_projects_pull_all_does_not_prune_dir_of_failed_project(mock_req, client
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
     ]
     results = client.projects.pull_all(tmp_path, prune=True)
+    assert results["Project B"].not_saved == []
 
     assert results["Project A"].ok is False
     assert results["Project B"].ok is True
@@ -2063,12 +2089,15 @@ def test_projects_pull_all_disambiguates_slug_collision(mock_req, client, tmp_pa
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
         _mock_response(project_b),
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
     ]
-    client.projects.pull_all(tmp_path)
+    results = client.projects.pull_all(tmp_path)
+    assert results.not_saved == []
 
     assert not (tmp_path / "project-x").exists()  # bare slug never written — ambiguous
     dir_a = tmp_path / "project-x-proj-a"
@@ -2095,12 +2124,15 @@ def test_projects_pull_all_prune_does_not_delete_live_project_sharing_a_slug(
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
         _mock_response(project_b),
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
     ]
-    client.projects.pull_all(tmp_path)
+    results = client.projects.pull_all(tmp_path)
+    assert results.not_saved == []
 
     # proj-a deleted on the web; proj-b (same name, different org) still live.
     # (chat_capable_org_ids() is cached on the transport, so no re-fetch of orgs here.)
@@ -2111,8 +2143,10 @@ def test_projects_pull_all_prune_does_not_delete_live_project_sharing_a_slug(
         _mock_response(MEMORY_RESPONSE),
         _mock_response([]),
         _mock_response(empty_conv_page),
+        _mock_response([]),  # list_files
     ]
-    client.projects.pull_all(tmp_path, prune=True)
+    results = client.projects.pull_all(tmp_path, prune=True)
+    assert results.not_saved == []
 
     assert not (tmp_path / "project-x-proj-a").exists()
     assert (tmp_path / "project-x-proj-b").exists()
@@ -2236,8 +2270,10 @@ def test_projects_pull_writes_archived_line(mock_req, client, tmp_path):
         _mock_response([DOC_FULL]),
         _mock_response(CONV_PAGE_RESPONSE),
         _mock_response(CONVERSATION_DETAIL),
+        _mock_response([]),  # list_files
     ]
 
     result = client.projects.pull(PROJECT_ID, tmp_path / "export")
+    assert result.not_saved == []
 
     assert f"**Archived:** {ARCHIVED_AT}\n" in (result.path / "project.md").read_text()

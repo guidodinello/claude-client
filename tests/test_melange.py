@@ -436,10 +436,12 @@ def test_project_pull_marks_migrated_memory_as_frozen(tmp_path):
             else {"data": [], "pagination": {"has_more": False}}
             if "conversations" in url
             else []
-            if url.endswith("/docs")
+            if url.endswith(("/docs", "/files"))
             else {"uuid": "p", "name": "P", "description": "", "prompt_template": ""}
         )
-        ClaudeClient(TOKEN, org_id=ORG_ID).projects.pull("p", tmp_path)
+        result = ClaudeClient(TOKEN, org_id=ORG_ID).projects.pull("p", tmp_path)
+
+    assert result.not_saved == []
 
     assert (
         "## Memory (frozen pre-migration snapshot)\n\nold blob"

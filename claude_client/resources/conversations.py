@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import mimetypes
 import shutil
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +9,7 @@ from pathlib import Path
 from rich.progress import Progress
 
 from .. import _manifest
-from .._files import save_text
+from .._files import save_download, save_text, suffix_for
 from .._outcome import (
     ItemKind,
     NotSaved,
@@ -21,7 +20,7 @@ from .._outcome import (
     item_failure,
     listed_id,
 )
-from .._transport import BASE_URL, Transport
+from .._transport import BASE_URL, CLAUDE_ORIGIN, Transport
 from ..models import (
     ChatFileDict,
     ConversationDetailDict,
@@ -46,14 +45,10 @@ _STANDALONE_PAGE_LIMIT = 200  # this endpoint tolerates far larger pages than co
 # fingerprint in _transport.py is itself evidence claude.ai is bot-detection sensitive.
 _MAX_CONVERSATION_FETCH_WORKERS = 5
 
-# A file's preview_url is site-relative ("/api/<org>/files/<uuid>/preview"), so it's joined
-# to the origin, not BASE_URL (which already ends in /api).
-_CLAUDE_ORIGIN = "https://claude.ai"
 # Images live under {out}/attachments/{conversation_uuid}/ — keyed by the conversation's
 # uuid rather than its filename slug, so a renamed conversation keeps its images (and its
 # links stay valid) and the directory is owned by exactly one conversation for pruning.
 ATTACHMENTS_DIR = "attachments"
-_UNKNOWN_IMAGE_SUFFIX = ".bin"
 _IMAGE_TYPE = "image"
 
 
@@ -74,7 +69,7 @@ def _existing_attachment(out: Path, stem: str) -> str | None:
     """The already-saved file for `stem`, whatever extension it was saved with."""
     stem_path = out / stem
     # The extension comes from the download's content-type, so it isn't known up front.
-    # In-progress downloads are dot-prefixed (see `_download_attachment`), so never match.
+    # In-progress downloads are dot-prefixed (see `save_download`), so never match.
     match = next(stem_path.parent.glob(f"{stem_path.name}.*"), None)
     return f"{Path(stem).parent.as_posix()}/{match.name}" if match else None
 
@@ -158,19 +153,13 @@ class ConversationsResource:
         response's content-type. Returns the saved relative path.
 
         Only the compressed preview is fetched (a webp, verified live): no endpoint for
-        the original upload is known. Written via a temp file then renamed, so "file
-        exists" reliably means "fully downloaded" for the incremental check.
+        the original upload is known.
         """
         # Only called for an image that `is_downloadable`: the session cookie goes with this
         # request, so a preview_url that isn't a claude.ai path must never get here.
-        resp = self._t.download(_CLAUDE_ORIGIN + image["preview_url"])
-        content_type = resp.headers.get("content-type", "").split(";")[0].strip()
-        relpath = stem + (mimetypes.guess_extension(content_type) or _UNKNOWN_IMAGE_SUFFIX)
-        dest = out / relpath
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(f".{dest.name}.part")
-        tmp.write_bytes(resp.content)
-        tmp.replace(dest)
+        resp = self._t.download(CLAUDE_ORIGIN + image["preview_url"])
+        relpath = stem + suffix_for(resp.headers.get("content-type", ""))
+        save_download(out / relpath, resp.content)
         return relpath
 
     def _fetch(self, conversation_id: str, out: Path) -> _FetchedConversation:

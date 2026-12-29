@@ -17,7 +17,10 @@ from .models import OrgDict
 
 logger = get_logger(__name__)
 
-BASE_URL = "https://claude.ai/api"
+# The addresses claude.ai lists for a file are site-relative ("/api/<org>/files/<uuid>/..."),
+# so they're joined to the origin, not to BASE_URL.
+CLAUDE_ORIGIN = "https://claude.ai"
+BASE_URL = f"{CLAUDE_ORIGIN}/api"
 
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -163,10 +166,8 @@ class Transport:
             "Cookie": self._cookie,
         }
 
-    def _send_get(self, url: str) -> requests.Response:
-        return requests.get(
-            url, headers=self._headers(), impersonate=_IMPERSONATE, timeout=_DEFAULT_TIMEOUT
-        )
+    def _send_get(self, url: str, timeout: float = _DEFAULT_TIMEOUT) -> requests.Response:
+        return requests.get(url, headers=self._headers(), impersonate=_IMPERSONATE, timeout=timeout)
 
     def get(self, url: str) -> requests.Response:
         resp = self._send_get(url)
@@ -174,15 +175,17 @@ class Transport:
         resp.raise_for_status()
         return resp
 
-    def download(self, url: str) -> requests.Response:
+    def download(self, url: str, *, timeout: float = _DEFAULT_TIMEOUT) -> requests.Response:
         """
         Like `get`, for a file instead of an API call.
 
         A file's 403 needn't carry the JSON body an API error has, so here a 403 with no
         sign of Cloudflare or of an invalid token only costs that file, instead of being an
         unrecognized block. The error's `by_claude` says if the refusal is claude.ai's own.
+
+        `timeout` is in seconds and covers the whole transfer, not just the wait for it.
         """
-        resp = self._send_get(url)
+        resp = self._send_get(url, timeout)
         if (
             resp.status_code == HTTPStatus.FORBIDDEN
             and not _is_cloudflare_challenge(resp)

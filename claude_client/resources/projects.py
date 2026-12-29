@@ -24,6 +24,7 @@ from ..models import (
 from ..render import render_project, render_project_metadata, slugify
 from .conversations import ConversationsResource
 from .docs import DocsResource
+from .files import FilesResource
 from .memory import MemoryResource
 
 logger = get_logger(__name__)
@@ -81,7 +82,7 @@ def _resolve_project_slugs(
 class ProjectsResource:
     """
     Projects, plus the composite operations that pull a project's docs,
-    conversations, and memory together (export/pull/pull_all).
+    conversations, uploaded files, and memory together (export/pull/pull_all).
 
     `list`, `find`, and `find_org` span every chat-capable org and are unaffected by
     org pinning. `get` and `update`, plus the composite `export`/`export_data`/`pull`,
@@ -97,11 +98,13 @@ class ProjectsResource:
         *,
         docs: DocsResource,
         conversations: ConversationsResource,
+        files: FilesResource,
         memory: MemoryResource,
     ) -> None:
         self._t = transport
         self._docs = docs
         self._conversations = conversations
+        self._files = files
         self._memory = memory
 
     # --------------------------------------------------------------- lookup
@@ -192,7 +195,8 @@ class ProjectsResource:
         Download all project data into a ProjectExport object.
 
         Includes title, description, instructions, generated memory, controls,
-        knowledge docs, and all conversations with their messages.
+        knowledge docs, and all conversations with their messages. The files uploaded to
+        the project aren't included: only `pull` and `pull_all` save them.
         """
         project = self.get(project_id)
         # docs.list() already returns full content per doc (verified live, same as
@@ -244,6 +248,7 @@ class ProjectsResource:
         progress: Progress,
         docs: PullReport,
         conversations: PullReport,
+        files: PullReport,
     ) -> None:
         """
         Worker for `pull` — pulls into an already-open, caller-owned `progress` (see
@@ -291,6 +296,15 @@ class ProjectsResource:
             label=f"{label} — conversations",
             report=conversations,
         )
+        self._files._pull_worker(
+            project_id,
+            out / "files",
+            force=force,
+            prune=prune,
+            progress=progress,
+            label=f"{label} — files",
+            report=files,
+        )
 
     def pull(
         self,
@@ -301,15 +315,20 @@ class ProjectsResource:
         prune: bool = False,
     ) -> ProjectSyncResult:
         """
-        Pull a project into a directory: project.md, docs/, conversations/.
+        Pull a project into a directory: project.md, docs/, conversations/, files/.
 
         project.md (name, description, instructions, memory, controls) is rewritten
         every run — it's small and has no per-file identity to diff against. docs/ and
         conversations/ are pulled incrementally via DocsResource.pull /
         ConversationsResource.pull; pass force=True to make those unconditional too, and
-        prune=True to delete local docs/conversations removed on the web.
-        Returns the output directory path plus a per-file status for docs/conversations;
-        its `not_saved` lists what couldn't be saved, with the reason.
+        prune=True to delete local docs/conversations/files removed on the web.
+
+        files/ has what was uploaded to the project, and only exists if something was. A
+        file already on disk isn't downloaded again. One that claude.ai offers no download
+        for is named in files/index.md and listed in the result's `unrendered`.
+
+        Returns the output directory path plus a per-file status for each folder; its
+        `not_saved` lists what couldn't be saved, with the reason.
         """
         result = ProjectSyncResult(Path(output_dir), PullReport(), PullReport())
         with Progress() as progress:
@@ -321,6 +340,7 @@ class ProjectsResource:
                 progress=progress,
                 docs=result.docs,
                 conversations=result.conversations,
+                files=result.files,
             )
         return result
 
@@ -330,8 +350,8 @@ class ProjectsResource:
         """
         Pull every project across every chat-capable org on this account.
 
-        Writes {out_dir}/{project_slug}/{project.md,docs/,conversations/} per project
-        (see `pull`). Encapsulates the multi-org scoping so callers don't need their
+        Writes {out_dir}/{project_slug}/{project.md,docs/,conversations/,files/} per
+        project (see `pull`). Encapsulates the multi-org scoping so callers don't need their
         own org-to-transport bookkeeping. Returns a map of project name ->
         `ProjectPullResult`; one project failing is logged and skipped, never aborts
         the rest. `ProjectPullResult` is truthy on success (so `if results[name]:`
@@ -339,14 +359,14 @@ class ProjectsResource:
         callers implement their own per-project retry/backoff instead of the library
         absorbing the failure.
 
-        A project that pulled to the end is truthy even if some doc or conversation in it
-        failed. The result's `not_saved` lists all of those, across every project. Two
+        A project that pulled to the end is truthy even if some doc, conversation or file
+        in it failed. The result's `not_saved` lists all of those, across every project. Two
         projects with the same name share a key in the map, so use `projects` to see each
         project's own result. An expired token, a Cloudflare block or a full disk isn't
         about one project: it raises.
 
-        Pass prune=True to also delete per-project docs/conversations removed on the
-        web (via `pull`) and to remove local project directories for projects deleted
+        Pass prune=True to also delete per-project docs/conversations/files removed on
+        the web (via `pull`) and to remove local project directories for projects deleted
         on the web. A project directory is only removed once its uuid is confirmed
         absent from the remote project list; a project whose own pull fails is never
         pruned, even with prune=True. Two projects that would slugify to the same
@@ -370,7 +390,7 @@ class ProjectsResource:
                 uuid = project["uuid"]
                 name = _project_name(project, uuid)
                 slug = slugs[uuid]
-                docs, conversations = PullReport(), PullReport()
+                docs, conversations, files = PullReport(), PullReport(), PullReport()
                 error: Exception | None = None
                 try:
                     resource._pull_worker(
@@ -381,6 +401,7 @@ class ProjectsResource:
                         progress=progress,
                         docs=docs,
                         conversations=conversations,
+                        files=files,
                     )
                     entries[uuid] = _manifest.ManifestEntry(filename=slug, updated_at="")
                 except Exception as exc:
@@ -401,6 +422,7 @@ class ProjectsResource:
                     path=out_root / slug,
                     docs=docs,
                     conversations=conversations,
+                    files=files,
                 )
                 results.projects.append(results[name])
                 progress.advance(overall)
@@ -417,9 +439,12 @@ class ProjectsResource:
         return results
 
     def _scoped(self, org_id: str) -> ProjectsResource:
-        """A ProjectsResource (with matching docs/conversations/memory) pinned to org_id."""
+        """A ProjectsResource (with matching resources for what it pulls) pinned to org_id."""
         transport = self._t.scoped(org_id)
-        docs = DocsResource(transport)
-        conversations = ConversationsResource(transport)
-        memory = MemoryResource(transport)
-        return ProjectsResource(transport, docs=docs, conversations=conversations, memory=memory)
+        return ProjectsResource(
+            transport,
+            docs=DocsResource(transport),
+            conversations=ConversationsResource(transport),
+            files=FilesResource(transport),
+            memory=MemoryResource(transport),
+        )
