@@ -246,9 +246,9 @@ remote id and the reason. `projects.pull` and `projects.pull_all` results carry 
 | `rejected` | A memory file with an unsafe path |
 
 An item that wasn't saved keeps its previous local copy, which is never pruned, and is tried
-again on the next run. The exception is a failed `--force` pull of a conversation, memory file
-or project file that hasn't changed on the web: the next plain run reports it `unchanged`
-without fetching it, so repeat the `--force`. Reasons only hold codes and error names, never a
+again on the next run. The exception is a failed `--force` pull of a project's uploaded file that is
+already on disk: the next plain run reports it `unchanged` without fetching it, so repeat the
+`--force`. Reasons only hold codes and error names, never a
 token or any content.
 
 Some errors aren't about one item, so they raise instead: an invalid or expired token, a

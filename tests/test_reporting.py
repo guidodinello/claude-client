@@ -270,6 +270,73 @@ def test_a_failed_conversation_is_not_pruned_and_is_retried(server, client, tmp_
     assert "second version" in (tmp_path / "renamed-bad-chat.md").read_text()
 
 
+@pytest.mark.parametrize("prune", [False, True])
+def test_a_forced_pull_that_failed_is_tried_again_by_the_next_plain_one(
+    server, client, tmp_path, prune
+):
+    server.add_chat(BAD, "bad", "right")
+    server.add_chat(GOOD, "good")
+    client.conversations.pull_standalone(tmp_path)
+    (tmp_path / BAD_MD).write_text("edited by hand")
+    server.faults[f"/{BAD}?"] = status(500)
+    client.conversations.pull_standalone(tmp_path, force=True, prune=prune)
+    # The backup reads an empty date as an image that failed.
+    assert _manifest(tmp_path)[BAD]["updated_at"] == "t1"
+
+    server.faults.clear()
+    server.requested.clear()
+    result = client.conversations.pull_standalone(tmp_path)
+
+    assert result == {BAD_MD: "updated", GOOD_MD: "unchanged"}
+    assert "right" in (tmp_path / BAD_MD).read_text()
+    assert server.chat_requests() == [BAD]
+
+
+def test_a_forced_pull_that_worked_is_not_repeated(server, client, tmp_path):
+    server.add_chat(BAD, "bad", files=[image("img-1")])
+    server.add_chat(GOOD, "good")
+    server.memory[ORG] = {"/a.md": ("v1", "a")}
+    _pull_standalone(client, tmp_path / "chats")
+    _pull_memory(client, tmp_path / "memory")
+    client.conversations.pull_standalone(tmp_path / "chats", force=True)
+    client.memory.pull(tmp_path / "memory", force=True)
+    server.requested.clear()
+
+    _pull_standalone(client, tmp_path / "chats")
+    _pull_memory(client, tmp_path / "memory")
+
+    assert server.chat_requests() == []
+    assert not [url for url in server.requested if url.endswith("/melange/read")]
+
+
+def test_a_plain_pull_that_failed_does_not_change_the_manifest(server, client, tmp_path):
+    server.add_chat(BAD, "bad")
+    client.conversations.pull_standalone(tmp_path)
+    before = _manifest(tmp_path)
+    server.conversations[BAD]["updated_at"] = "t2"
+    server.faults[f"/{BAD}?"] = status(500)
+
+    client.conversations.pull_standalone(tmp_path)
+
+    assert _manifest(tmp_path) == before
+
+
+def test_a_forced_memory_pull_that_failed_is_tried_again_by_the_next_plain_one(
+    server, client, tmp_path
+):
+    server.memory[ORG] = {"/a.md": ("v1", "right"), "/b.md": ("v1", "b")}
+    client.memory.pull(tmp_path)
+    (tmp_path / ORG / "a.md").write_text("edited by hand")
+    server.faults["/a.md"] = status(500)
+    client.memory.pull(tmp_path, force=True, prune=True)
+
+    server.faults.clear()
+    result = client.memory.pull(tmp_path)
+
+    assert result == {f"{ORG}/a.md": "updated", f"{ORG}/b.md": "unchanged"}
+    assert (tmp_path / ORG / "a.md").read_text() == "right"
+
+
 def test_a_failed_conversation_does_not_look_like_a_failed_image(server, client, tmp_path):
     """The backup reads a "failed" status, or a manifest entry with a blank `updated_at`,
     as a failed image, and exits 1 for it."""

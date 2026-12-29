@@ -3,7 +3,7 @@ from __future__ import annotations
 import shutil
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from rich.progress import Progress
@@ -364,6 +364,7 @@ class ConversationsResource:
         entries: dict[str, _manifest.ManifestEntry],
         previous: dict[str, _manifest.ManifestEntry],
         *,
+        force: bool,
         prune: bool,
     ) -> None:
         """
@@ -375,6 +376,10 @@ class ConversationsResource:
         the web, so its whole attachments directory goes with it. Only called after a
         successful listing — a failed one raises before reaching here, so nothing is
         pruned on a failed pull.
+
+        With `force`, a conversation that failed looks unchanged to the next plain run, so
+        its entry loses its `render_version`, which gets it fetched again. That's done after
+        pruning, which tells the failed ones by their entry being the previous one.
         """
         to_save = {**previous, **entries}
         if prune:
@@ -389,6 +394,10 @@ class ConversationsResource:
                 if attachments_dir.exists():
                     shutil.rmtree(attachments_dir)
                     report[f"{ATTACHMENTS_DIR}/{uuid}"] = "deleted"
+        if force:
+            for item in report.not_saved:
+                if item.kind is ItemKind.CONVERSATION and item.id in to_save:
+                    to_save[item.id] = replace(to_save[item.id], render_version=None)
         _manifest.save(out, to_save)
 
     def _pull_into(
@@ -411,7 +420,7 @@ class ConversationsResource:
             conv_metas, out, force=force, progress=progress, label=label, report=report
         )
 
-        self._save_manifest(out, report, conv_metas, entries, previous, prune=prune)
+        self._save_manifest(out, report, conv_metas, entries, previous, force=force, prune=prune)
 
     def pull(
         self,
@@ -552,5 +561,5 @@ class ConversationsResource:
                 )
                 entries.update(org_entries)
 
-        self._save_manifest(out, report, conv_metas, entries, previous, prune=prune)
+        self._save_manifest(out, report, conv_metas, entries, previous, force=force, prune=prune)
         return report
