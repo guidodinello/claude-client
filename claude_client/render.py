@@ -7,7 +7,7 @@ it (see `render_conversation`).
 
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
@@ -76,6 +76,20 @@ def is_downloadable(image: ChatFileDict | ToolResultItemDict) -> bool:
     )
 
 
+def _parts(value: object) -> list:
+    """
+    A message's list of parts, empty if there is nothing in `value`.
+
+    Anything else that isn't a list raises: walking a string or a dict would turn it into
+    made-up parts, and the conversation would look saved.
+    """
+    if not value:
+        return []
+    if not isinstance(value, list):
+        raise TypeError(f"expected a list of parts, got {type(value).__name__}")
+    return value
+
+
 def _is_uploaded_image(file: object) -> bool:
     return _text_field(file, "file_kind") == _IMAGE_KIND
 
@@ -89,7 +103,7 @@ def _message_files(msg: ChatMessageDict) -> list[ChatFileDict]:
     """
     files: dict[object, ChatFileDict] = {}
     for key in _MESSAGE_FILE_KEYS:
-        for position, file in enumerate(msg.get(key) or []):
+        for position, file in enumerate(_parts(msg.get(key))):
             if (
                 key == "attachments"
                 and not _is_uploaded_image(file)
@@ -112,9 +126,10 @@ def uploaded_images(msg: ChatMessageDict) -> list[ChatFileDict]:
 
 def tool_images(msg: ChatMessageDict) -> list[ToolResultItemDict]:
     """The images inside a message's tool results, whether or not they can be downloaded."""
+    content = msg.get("content")
     return [
         item
-        for block in msg.get("content") or []
+        for block in (content if isinstance(content, list) else [])
         if _text_field(block, "type") == "tool_result" and isinstance(block.get("content"), list)
         for item in block["content"]
         if _text_field(item, "type") == _IMAGE_KIND and not item.get("text")
@@ -175,16 +190,24 @@ class _MessageFormatter:
     unrendered: UnrenderedCounts = field(default_factory=Counter)
 
     def format_message(self, msg: ChatMessageDict) -> str:
+        return "\n\n".join(part for section in self.sections() if (part := section(msg)))
+
+    def sections(self) -> tuple[Callable[[ChatMessageDict], str], ...]:
         # Pasted text goes first: a code fence left open in the typed text would swallow it.
-        parts = [
-            *(self.format_attachment(attachment) for attachment in msg.get("attachments") or []),
-            self.format_content(msg.get("content", [])),
-            *(self.format_file(file) for file in _message_files(msg)),
-        ]
+        return self.format_attachments, self.format_content, self.format_files
+
+    def format_attachments(self, msg: ChatMessageDict) -> str:
+        parts = (self.format_attachment(part) for part in _parts(msg.get("attachments")))
         return "\n\n".join(part for part in parts if part)
 
-    def format_content(self, content: list[MessageContentDict]) -> str:
-        return "\n\n".join(part for block in content if (part := self.format_block(block)))
+    def format_content(self, msg: ChatMessageDict) -> str:
+        content = msg.get("content", [])
+        if content is None:
+            raise TypeError("message without content")
+        return "\n\n".join(part for block in _parts(content) if (part := self.format_block(block)))
+
+    def format_files(self, msg: ChatMessageDict) -> str:
+        return "\n\n".join(self.format_file(file) for file in _message_files(msg))
 
     def format_block(self, block: MessageContentDict) -> str:
         match _text_field(block, "type"):
@@ -259,12 +282,15 @@ class _MessageFormatter:
         Format a message no thread leads to, whatever state it's in.
 
         Conversations with a broken one were saved fine before orphans were shown at all,
-        so nothing in it may fail the conversation now.
+        so nothing in it may fail the conversation now. A broken section costs only itself.
         """
-        try:
-            text = printable(self.format_message(msg))
-        except (AttributeError, TypeError):
-            text = "[Not shown: message with malformed content]"
+        parts = []
+        for section in self.sections():
+            try:
+                parts.append(printable(section(msg)))
+            except (AttributeError, TypeError):
+                parts.append("[Not shown: malformed content]")
+        text = "\n\n".join(part for part in parts if part)
         if text:
             self.unrendered[UnrenderedPart.MESSAGE, _ORPHAN] += 1
         return text

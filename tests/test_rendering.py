@@ -186,6 +186,16 @@ def test_a_chat_with_nothing_new_is_byte_identical():
     assert conversation_to_markdown(conv, saved) == rendered.markdown
 
 
+@pytest.mark.parametrize("empty", [[], {}, ""])
+def test_an_empty_message_leaves_nothing_whatever_its_shape(empty):
+    message = {**_msg("a"), "content": empty, "files": empty, "attachments": empty}
+
+    rendered = _render(message)
+
+    assert "**Human**" not in rendered.markdown
+    assert not rendered.unrendered
+
+
 # ------------------------------------------------------------------------- pasted text
 
 
@@ -350,6 +360,18 @@ def test_a_broken_orphan_does_not_fail_a_chat_that_was_fine_without_it(broken):
     assert "good" in rendered.markdown
     assert ORPHANS in rendered.markdown
     assert _reported(rendered)["message", "orphan"] == 1
+
+
+@pytest.mark.parametrize("content", [None, "a string", 7])
+def test_a_broken_orphan_still_shows_its_good_parts(content):
+    orphan = {
+        **_msg("b", "gone", attachments=[_paste("pasted")], files=[image("img-1")]),
+        "content": content,
+    }
+
+    markdown = _render(_msg("a"), orphan).markdown
+
+    assert "```\npasted\n```\n\n[Not shown: malformed content]\n\n[Image not downloaded" in markdown
 
 
 # ------------------------------------------------------------------------- odd text

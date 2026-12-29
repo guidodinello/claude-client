@@ -143,6 +143,26 @@ def test_only_chats_carry_the_render_version(server, client, tmp_path):
     assert set(chat) == {*keys, "attachments", "render_version"}
 
 
+@pytest.mark.parametrize("key", ["content", "files", "attachments"])
+@pytest.mark.parametrize("value", ["a string", {"a": "dict"}, 7])
+def test_a_message_of_an_unexpected_shape_keeps_the_good_copy(server, client, tmp_path, key, value):
+    server.add_chat(CHAT, text="good copy")
+    client.conversations.pull_standalone(tmp_path)
+    server.add_chat(CHAT, messages=[{**message("x"), key: value}], updated_at="t2")
+
+    result = client.conversations.pull_standalone(tmp_path)
+
+    assert [(n.id, str(n.cause)) for n in result.not_saved] == [(CHAT, "malformed")]
+    assert "good copy" in (tmp_path / CHAT_MD).read_text()
+
+
+def test_an_orphan_of_an_unexpected_shape_does_not_cost_the_chat(server, client, tmp_path):
+    orphan = {**message("x"), "uuid": "m2", "parent_message_uuid": "gone", "content": 7}
+    server.add_chat(CHAT, messages=[message("good"), orphan])
+
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "created"}
+
+
 # ------------------------------------------------------------------------------ images
 
 
