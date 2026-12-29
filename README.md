@@ -240,7 +240,7 @@ remote id and the reason. `projects.pull` and `projects.pull_all` results carry 
 |---|---|
 | `created`, `updated`, `unchanged` | Saved: the local file matches the web |
 | `deleted` | Removed locally by `prune=True`, because it's gone on the web |
-| `not_saved` | A doc, conversation or project file that failed, a project's files listing (`files/`) that failed, or a memory org whose listing is gone (404) though it had entries before |
+| `not_saved` | A doc, conversation, project file or `project.md` that failed, a project's files listing (`files/`) that failed, or a memory org whose listing is gone (404) though it had entries before |
 | `content_missing` | A doc the server listed without its content |
 | `failed` | An image or a memory file that failed |
 | `rejected` | A memory file with an unsafe path |

@@ -109,14 +109,14 @@ def test_a_page_with_nothing_new_that_promises_more_fails_the_listing(
 # ----------------------------------------------------------- requests after a hard stop
 
 
-def _slow_down(server, *slow: str) -> None:
-    """Make these chats take a while to arrive, unlike the rest."""
+def _slow_down(server, seconds: dict[str, float]) -> None:
+    """Make these chats take that long to arrive. The rest arrive at once."""
     answer = server._answer
 
     def slow_answer(url: str, payload: dict | None) -> FakeResponse:
         found = re.search(r"/chat_conversations/([^/?]+)", url)
-        if found and found[1] in slow:
-            time.sleep(0.1)
+        if found and found[1] in seconds:
+            time.sleep(seconds[found[1]])
         return answer(url, payload)
 
     server._answer = slow_answer
@@ -127,8 +127,9 @@ def test_an_expired_token_leaves_the_queued_chats_unasked(server, client, tmp_pa
     """Even when an earlier chat is slow, so the error isn't the first thing to arrive."""
     uuids = _add_chats(server, 100)
     server.faults[f"/{uuids[dies_at]}?"] = DEAD_TOKEN
-    if dies_at:
-        _slow_down(server, uuids[0])
+    seconds = {**dict.fromkeys(uuids, 0.05), uuids[0]: 0.3}
+    del seconds[uuids[dies_at]]
+    _slow_down(server, seconds)
 
     with pytest.raises(AuthError):
         client.conversations.pull_standalone(tmp_path)
@@ -138,7 +139,7 @@ def test_an_expired_token_leaves_the_queued_chats_unasked(server, client, tmp_pa
 
 def test_a_full_disk_leaves_the_queued_chats_unasked(server, client, tmp_path):
     uuids = _add_chats(server, 100)
-    _slow_down(server, *uuids[1:])
+    _slow_down(server, dict.fromkeys(uuids[1:], 0.05))
     disk_full = OSError(errno.ENOSPC, "No space left on device")
 
     with (
