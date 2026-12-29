@@ -94,6 +94,7 @@ class FakeClaude:
         # From the first request matching this on, every answer is DEAD_TOKEN.
         self.token_dies_at: str | None = None
         self.token_is_dead = False
+        self.requested: list[str] = []  # every URL asked for, in order
 
     def add_project(self, uuid: str, name: str | None = "Project", *, org: str = ORG) -> str:
         self.projects[uuid] = {
@@ -119,14 +120,21 @@ class FakeClaude:
         project: str | None = None,
         updated_at: str = "t1",
         files: list[dict] | None = None,
+        messages: list[dict] | None = None,
     ) -> None:
+        """Pass `messages` for anything beyond one human message with `text` and `files`."""
         self.conversations[uuid] = {
             "uuid": uuid,
             "name": title,
             "updated_at": updated_at,
             "project_uuid": project,
-            "chat_messages": [message(text, files=files)],
+            "chat_messages": [message(text, files=files)] if messages is None else messages,
         }
+
+    def chat_requests(self) -> list[str]:
+        """The uuid of every chat whose messages were fetched so far, in order."""
+        found = (re.search(r"/chat_conversations/([^/?]+)", url) for url in self.requested)
+        return [match[1] for match in found if match]
 
     # ------------------------------------------------------------------ http
 
@@ -141,6 +149,7 @@ class FakeClaude:
         def asks_for(fragment: str) -> bool:
             return fragment in url or bool(payload and fragment == payload.get("path"))
 
+        self.requested.append(url)
         if self.token_dies_at and asks_for(self.token_dies_at):
             self.token_is_dead = True
         if self.token_is_dead:

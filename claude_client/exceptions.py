@@ -3,12 +3,19 @@ class AuthError(Exception):
 
 
 class ForbiddenError(AuthError):
-    """Raised when claude.ai itself refuses one resource with a 403.
+    """Raised when a 403 is about one resource, not about the token or the whole run.
+
+    `by_claude` is True if the response is recognisably claude.ai's own. It's False for a
+    file's 403 that could also come from something in between, like a proxy.
 
     An invalid token answers 403 too, but with its own error code, and raises a plain
     AuthError. The distinct type lets a pull treat this one as a refusal of one item.
     Subclasses AuthError so existing ``except AuthError`` handlers keep working.
     """
+
+    def __init__(self, message: str = "", *, by_claude: bool = False) -> None:
+        super().__init__(message)
+        self.by_claude = by_claude
 
 
 class CloudflareChallengeError(AuthError):

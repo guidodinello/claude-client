@@ -1,55 +1,372 @@
-"""Rendering helpers for Claude project data."""
+"""Rendering helpers for Claude project data.
+
+Nothing in a conversation is dropped without a trace: what can't be shown leaves a mark in
+the markdown, and what this module doesn't understand is also counted, so a pull can report
+it (see `render_conversation`).
+"""
 
 import re
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from urllib.parse import quote
 
+from ._outcome import MessageGap, UnrenderedPart, log_frames, printable
 from .models import (
+    AttachmentDict,
     ChatFileDict,
     ChatMessageDict,
     ConversationDetailDict,
     MessageContentDict,
     ProjectExport,
+    ToolResultItemDict,
 )
+
+# Raise it when conversations already on disk must be rendered again: a pull fetches once
+# every conversation its manifest says was rendered by a lower version.
+RENDER_VERSION = 1
 
 ROOT_MESSAGE_UUID = "00000000-0000-4000-8000-000000000000"
 
-_IMAGE_FILE_KIND = "image"
+_IMAGE_KIND = "image"
+_BLOB_KIND = "blob"
 _MESSAGE_FILE_KEYS = ("files", "files_v2", "attachments")
 
+# The only addresses an image is ever downloaded from: a path in claude.ai's own API.
+_PREVIEW_URL_PREFIX = "/api/"
+# A file's uuid becomes part of a file name, so it must not be able to leave its directory.
+_SAFE_FILE_UUID = re.compile(r"[\w-]{1,100}", re.ASCII)
+# A type is copied to the report and the log, so anything that could be content is left out.
+_PLAIN_TYPE = re.compile(r"[\w.-]{1,40}", re.ASCII)
+_UNKNOWN_TYPE = "unknown"
 
-def message_images(msg: ChatMessageDict) -> list[ChatFileDict]:
+_MIN_FENCE = 3
+
+type UnrenderedCounts = Counter[tuple[UnrenderedPart, str]]
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedConversation:
     """
-    The downloadable images attached to a message, deduped by file_uuid across every key
-    that may carry files. Non-image uploads ("blob") are skipped: their text is already
-    part of the conversation.
+    A conversation as markdown, plus how many parts of each type weren't understood.
+
+    `unrendered` has no entry for an image that wasn't saved: the markdown has its mark,
+    but only the pull knows why it's missing.
     """
-    seen: set[str] = set()
-    images: list[ChatFileDict] = []
+
+    markdown: str
+    unrendered: UnrenderedCounts
+
+
+# ---------------------------------------------------------------- files and images
+
+
+def _text_field(part: object, key: str) -> str:
+    """`part[key]` if it's a string, else an empty one."""
+    value = part.get(key) if isinstance(part, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def is_downloadable(image: ChatFileDict | ToolResultItemDict) -> bool:
+    """True if the image has a preview that is safe to ask claude.ai for, and to save."""
+    return _text_field(image, "preview_url").startswith(_PREVIEW_URL_PREFIX) and bool(
+        _SAFE_FILE_UUID.fullmatch(_text_field(image, "file_uuid"))
+    )
+
+
+def _parts(value: object) -> list:
+    """
+    A message's list of parts, empty if there is nothing in `value`.
+
+    Anything else that isn't a list raises: walking a string or a dict would turn it into
+    made-up parts, and the conversation would look saved.
+    """
+    if not value:
+        return []
+    if not isinstance(value, list):
+        raise TypeError(f"expected a list of parts, got {type(value).__name__}")
+    return value
+
+
+def _is_uploaded_image(file: object) -> bool:
+    return _text_field(file, "file_kind") == _IMAGE_KIND
+
+
+def _message_files(msg: ChatMessageDict) -> list[ChatFileDict]:
+    """
+    The files of a message, once per file_uuid across every key that may carry them.
+
+    An `attachments` entry is only a file if it has a `file_kind`, and one whose text is
+    shown doesn't need its file mentioned too, unless it's an image.
+    """
+    files: dict[object, ChatFileDict] = {}
     for key in _MESSAGE_FILE_KEYS:
-        for f in msg.get(key) or []:
-            file_uuid = f.get("file_uuid")
+        for position, file in enumerate(_parts(msg.get(key))):
             if (
-                f.get("file_kind") != _IMAGE_FILE_KIND
-                or not f.get("preview_url")
-                or not file_uuid
-                or file_uuid in seen
+                key == "attachments"
+                and not _is_uploaded_image(file)
+                and (not _text_field(file, "file_kind") or _text_field(file, "extracted_content"))
             ):
                 continue
-            seen.add(file_uuid)
-            images.append(f)
-    return images
+            identity = _text_field(file, "file_uuid") or (key, position)
+            # The same image can be listed with a preview under one key and not another.
+            if identity not in files or (
+                is_downloadable(file) and not is_downloadable(files[identity])
+            ):
+                files[identity] = file
+    return list(files.values())
 
 
-def conversation_to_markdown(
-    conv: ConversationDetailDict, attachments: Mapping[str, str] | None = None
-) -> str:
+def uploaded_images(msg: ChatMessageDict) -> list[ChatFileDict]:
+    """The images uploaded with a message, whether or not they can be downloaded."""
+    return [file for file in _message_files(msg) if _is_uploaded_image(file)]
+
+
+def tool_images(msg: ChatMessageDict) -> list[ToolResultItemDict]:
+    """The images inside a message's tool results, whether or not they can be downloaded."""
+    content = msg.get("content")
+    return [
+        item
+        for block in (content if isinstance(content, list) else [])
+        if _text_field(block, "type") == "tool_result" and isinstance(block.get("content"), list)
+        for item in block["content"]
+        if _text_field(item, "type") == _IMAGE_KIND
+    ]
+
+
+# ------------------------------------------------------------- one message to markdown
+
+
+def _label(text: str) -> str:
+    """`text` made safe to go between square brackets, on one line."""
+    one_line = re.sub(r"\s*[\r\n]+\s*", " ", printable(text))
+    return re.sub(r"([\[\]])", r"\\\1", one_line)
+
+
+def _not_downloaded(kind: str, name: str) -> str:
+    return f"[{kind} not downloaded: {_label(name)}]"
+
+
+def _format_fenced(text: str) -> str:
+    """`text` in a code fence longer than any run of backticks in it, so it can't end early."""
+    longest = max((len(run) for run in re.findall("`+", text)), default=0)
+    fence = "`" * max(_MIN_FENCE, longest + 1)
+    return f"{fence}\n{printable(text)}\n{fence}"
+
+
+def _format_knowledge(item: ToolResultItemDict) -> str:
+    title = _text_field(item, "title")
+    url = printable(_text_field(item, "url"))
+    if re.match(r"https?://", url, re.IGNORECASE):
+        # A space or a parenthesis would end the link early.
+        target = re.sub(r"[\s()<>]", lambda match: quote(match[0]), url)
+        line = f"- [{_label(title or url)}]({target})"
+    else:
+        line = "- " + ": ".join(_label(part) for part in (title or "untitled", url) if part)
+    return f"{line} (missing)" if item.get("is_missing") else line
+
+
+def _format_thinking(block: MessageContentDict) -> str:
+    if thinking := block.get("thinking"):
+        return f"[Thinking]\n{thinking}"
+    summaries = block.get("summaries")
+    texts = [
+        text
+        for summary in (summaries if isinstance(summaries, list) else [])
+        if (text := _text_field(summary, "summary"))
+    ]
+    if texts:
+        return "[Thinking summary]\n" + printable("\n\n".join(texts))
+    return "[Thinking: no text provided]"
+
+
+@dataclass(slots=True)
+class _MessageFormatter:
+    """Formats messages, counting in `unrendered` whatever it doesn't understand."""
+
+    saved_images: Mapping[str, str]
+    unrendered: UnrenderedCounts = field(default_factory=Counter)
+
+    def format_message(self, msg: ChatMessageDict) -> str:
+        return "\n\n".join(part for section in self.sections() if (part := section(msg)))
+
+    def sections(self) -> tuple[Callable[[ChatMessageDict], str], ...]:
+        # Pasted text goes first: a code fence left open in the typed text would swallow it.
+        return self.format_attachments, self.format_content, self.format_files
+
+    def format_attachments(self, msg: ChatMessageDict) -> str:
+        parts = (self.format_attachment(part) for part in _parts(msg.get("attachments")))
+        return "\n\n".join(part for part in parts if part)
+
+    def format_content(self, msg: ChatMessageDict) -> str:
+        if "content" not in msg:
+            self.unrendered[UnrenderedPart.MESSAGE, MessageGap.WITHOUT_CONTENT] += 1
+            return printable(_text_field(msg, "text")) or "[Not shown: message without content]"
+        content = msg["content"]
+        if content is None:
+            raise TypeError("the message's content is null")
+        return "\n\n".join(part for block in _parts(content) if (part := self.format_block(block)))
+
+    def format_files(self, msg: ChatMessageDict) -> str:
+        return "\n\n".join(self.format_file(file) for file in _message_files(msg))
+
+    def format_block(self, block: MessageContentDict) -> str:
+        match _text_field(block, "type"):
+            case "text":
+                return block.get("text", "")
+            case "tool_use":
+                return f"[Tool: {block.get('name', '')}]\n{block.get('input', {})}"
+            case "tool_result":
+                result = block.get("content", "")
+                if isinstance(result, list):
+                    result = "\n".join(
+                        part for item in result if (part := self.format_result_item(item))
+                    )
+                return f"[Result]\n{result}" if result else ""
+            case "thinking":
+                return _format_thinking(block)
+            case kind:
+                return self.not_shown(UnrenderedPart.BLOCK, kind)
+
+    def format_result_item(self, item: ToolResultItemDict) -> str:
+        """An item's own line, if its type has one, then its `text`, if it has any."""
+        text = item.get("text") if isinstance(item, dict) else None
+        line = ""
+        match _text_field(item, "type"):
+            case "text":
+                pass
+            case "knowledge":
+                line = _format_knowledge(item)
+            case "local_resource":
+                name = _text_field(item, "name") or _text_field(item, "file_path")
+                line = _not_downloaded("File", name or "unnamed")
+            case "image":
+                line = self.format_image(item)
+            case kind if not text:
+                line = self.not_shown(UnrenderedPart.RESULT_ITEM, kind)
+        return "\n".join(part for part in (line, text) if part)
+
+    def format_attachment(self, attachment: AttachmentDict) -> str:
+        name = _text_field(attachment, "file_name")
+        if text := _text_field(attachment, "extracted_content"):
+            header = f"[Attachment: {_label(name)}]" if name else "[Pasted text]"
+            return f"{header}\n{_format_fenced(text)}"
+        if _text_field(attachment, "file_kind"):
+            return ""  # a file: `format_file` shows it
+        if isinstance(attachment, dict) and attachment.get("extracted_content", 0) in ("", None):
+            return f"[Attachment: {_label(name or 'unnamed')}, no text provided]"
+        return self.not_shown(UnrenderedPart.ATTACHMENT, _text_field(attachment, "file_type"), name)
+
+    def format_file(self, file: ChatFileDict) -> str:
+        name = _text_field(file, "file_name")
+        match _text_field(file, "file_kind"):
+            case "image":
+                return self.format_image(file)
+            case "blob":
+                return _not_downloaded("File", name or "unnamed")
+            case kind:
+                return self.not_shown(UnrenderedPart.FILE, kind, name)
+
+    def format_image(self, image: ChatFileDict | ToolResultItemDict) -> str:
+        name = image.get("file_name", "image")
+        name = name if isinstance(name, str) else "image"
+        path = self.saved_images.get(_text_field(image, "file_uuid"))
+        return f"![{_label(name)}]({path})" if path else _not_downloaded("Image", name)
+
+    def not_shown(self, part: UnrenderedPart, kind: str, name: str = "") -> str:
+        """Count a part this module doesn't understand, and return the mark it leaves."""
+        kind = kind if _PLAIN_TYPE.fullmatch(kind) else _UNKNOWN_TYPE
+        self.unrendered[part, kind] += 1
+        suffix = f" ({_label(name)})" if name else ""
+        return f'[Not shown: {part} of type "{kind}"{suffix}]'
+
+    def format_orphan(self, msg: ChatMessageDict) -> str:
+        """
+        Format a message no thread leads to, whatever state it's in.
+
+        Conversations with a broken one were saved fine before orphans were shown at all,
+        so nothing in it may fail the conversation now. A broken section costs only itself.
+        """
+        parts = []
+        gap = MessageGap.ORPHAN
+        for section in self.sections():
+            try:
+                parts.append(printable(section(msg)))
+            except (AttributeError, TypeError) as exc:
+                uuid = printable(_text_field(msg, "uuid"))
+                log_frames(f"message {uuid}: {type(exc).__name__}", exc)
+                parts.append("[Not shown: malformed content]")
+                gap = MessageGap.MALFORMED
+        text = "\n\n".join(part for part in parts if part)
+        if text:
+            self.unrendered[UnrenderedPart.MESSAGE, gap] += 1
+        return text
+
+
+def _sender_label(msg: ChatMessageDict) -> str:
+    match msg.get("sender", "unknown"):
+        case "human":
+            return "Human"
+        case "assistant":
+            return "Claude"
+        case str(sender):
+            return printable(sender.capitalize())
+    return "Unknown"
+
+
+# ------------------------------------------------------------ the whole conversation
+
+
+def _find_threads(messages: list[ChatMessageDict]) -> list[list[list[int]]]:
+    """
+    For each root message, the path to each of its leaves, as positions in `messages`.
+
+    Positions rather than uuids, so that two messages with the same uuid stay apart.
+    """
+    children: dict[str, list[int]] = {}
+    for position, msg in enumerate(messages):
+        children.setdefault(msg.get("parent_message_uuid", ""), []).append(position)
+
+    def find_all_paths(start: int) -> list[list[int]]:
+        # Iterative on purpose: a recursive walk is one stack frame per message, so a
+        # thread longer than Python's recursion limit (~1000) raised RecursionError.
+        paths: list[list[int]] = []
+        path: list[int] = []
+        seen: set[str] = set()
+        stack: list[tuple[int, int]] = [(start, 0)]
+        while stack:
+            position, depth = stack.pop()
+            uuid = messages[position]["uuid"]
+            if uuid in seen:  # a malformed parent cycle must not loop forever
+                continue
+            seen.add(uuid)
+            del path[depth:]
+            path.append(position)
+            if uuid not in children:
+                paths.append(path.copy())
+            else:
+                # reversed so the first child is popped first, keeping thread order
+                stack.extend((child, depth + 1) for child in reversed(children[uuid]))
+        return paths
+
+    return [find_all_paths(root) for root in children.get(ROOT_MESSAGE_UUID, [])]
+
+
+def render_conversation(
+    conv: ConversationDetailDict, saved_images: Mapping[str, str]
+) -> RenderedConversation:
     """
     Render a conversation detail dict as markdown, showing all branches.
 
-    `attachments` maps an image's file_uuid to the relative path it was saved at; each
-    image is then linked inline at the message it was attached to, or marked as not
-    downloaded if its uuid is missing from the map. With `attachments=None` (e.g. a
-    single-file export, which saves no images) images aren't mentioned at all.
+    `saved_images` maps an image's file_uuid to the relative path it was saved at. Each
+    image is linked at the message or tool result it belongs to, or marked as not
+    downloaded if its uuid is missing from the map.
+
+    Every block, tool result item, attachment, file and message ends up in the markdown,
+    in full or as a mark. Those of an unknown type, the messages without content and the
+    ones no thread leads to (shown in a last section) are also counted in the result's
+    `unrendered`. The guarantee stops there: an unknown field inside a part of a known type
+    isn't noticed.
     """
     lines: list[str] = []
 
@@ -62,108 +379,56 @@ def conversation_to_markdown(
         created = created.replace("T", " ").replace("Z", "")
     lines.append(f"**Model:** {model}  |  **Created:** {created}\n")
 
+    formatter = _MessageFormatter(saved_images)
     messages = conv.get("chat_messages", [])
     if not messages:
-        return "\n".join(lines)
+        return RenderedConversation("\n".join(lines), formatter.unrendered)
 
-    children: dict[str, list[ChatMessageDict]] = {}
-    for m in messages:
-        children.setdefault(m.get("parent_message_uuid", ""), []).append(m)
+    threads = _find_threads(messages)
+    # Formatted once each, though threads share messages: what's counted is counted once.
+    in_threads = {position for paths in threads for path in paths for position in path}
+    texts = {position: formatter.format_message(messages[position]) for position in in_threads}
 
-    def find_roots() -> list[ChatMessageDict]:
-        roots = []
-        for m in messages:
-            if m.get("parent_message_uuid") == ROOT_MESSAGE_UUID:
-                roots.append(m)
-        return roots
-
-    def find_all_paths(start: ChatMessageDict) -> list[list[ChatMessageDict]]:
-        # Iterative on purpose: a recursive walk is one stack frame per message, so a
-        # thread longer than Python's recursion limit (~1000) raised RecursionError.
-        paths: list[list[ChatMessageDict]] = []
-        path: list[ChatMessageDict] = []
-        seen: set[str] = set()
-        stack: list[tuple[ChatMessageDict, int]] = [(start, 0)]
-        while stack:
-            node, depth = stack.pop()
-            if node["uuid"] in seen:  # a malformed parent cycle must not loop forever
-                continue
-            seen.add(node["uuid"])
-            del path[depth:]
-            path.append(node)
-            node_children = children.get(node["uuid"], [])
-            if not node_children:
-                paths.append(path.copy())
-            else:
-                # reversed so the first child is popped first, keeping thread order
-                stack.extend((child, depth + 1) for child in reversed(node_children))
-        return paths
-
-    def format_content(content_list: list[MessageContentDict]) -> str:
-        parts = []
-        for c in content_list:
-            match c.get("type"):
-                case "text":
-                    text = c.get("text", "")
-                    if text:
-                        parts.append(text)
-                case "tool_use":
-                    name = c.get("name", "")
-                    inp = c.get("input", {})
-                    parts.append(f"[Tool: {name}]\n{inp}")
-                case "tool_result":
-                    result = c.get("content", "")
-                    if isinstance(result, list):
-                        result = "\n".join(
-                            item.get("text", "") for item in result if item.get("text")
-                        )
-                    if result:
-                        parts.append(f"[Result]\n{result}")
-                case "thinking":
-                    thinking = c.get("thinking", "")
-                    if thinking:
-                        parts.append(f"[Thinking]\n{thinking}")
-        return "\n\n".join(parts)
-
-    def format_images(msg: ChatMessageDict) -> str:
-        if attachments is None:
-            return ""
-        parts = []
-        for image in message_images(msg):
-            name = re.sub(r"([\[\]])", r"\\\1", image.get("file_name", "image"))
-            path = attachments.get(image["file_uuid"])
-            parts.append(f"![{name}]({path})" if path else f"[Image not downloaded: {name}]")
-        return "\n\n".join(parts)
+    def add_message(position: int, text: str) -> None:
+        lines.append(f"**{_sender_label(messages[position])}**\n{text}\n")
 
     lines.append("")
-    roots = find_roots()
-    if roots:
-        thread_idx = 0
-        for root in roots:
-            paths = find_all_paths(root)
-            for path in paths:
-                thread_idx += 1
-                if len(roots) > 1 or len(paths) > 1:
-                    lines.append(f"#### Thread {thread_idx}\n")
-                for msg in path:
-                    sender = msg.get("sender", "unknown")
-                    if sender == "human":
-                        label = "Human"
-                    elif sender == "assistant":
-                        label = "Claude"
-                    else:
-                        label = sender.capitalize()
-                    text = "\n\n".join(
-                        part
-                        for part in (format_content(msg.get("content", [])), format_images(msg))
-                        if part
-                    )
-                    if text:
-                        lines.append(f"**{label}**\n{text}\n")
-                lines.append("")
+    thread_idx = 0
+    for paths in threads:
+        for path in paths:
+            thread_idx += 1
+            if len(threads) > 1 or len(paths) > 1:
+                lines.append(f"#### Thread {thread_idx}\n")
+            for position in path:
+                if texts[position]:
+                    add_message(position, texts[position])
+            lines.append("")
+
+    orphans = [
+        (position, text)
+        for position, msg in enumerate(messages)
+        if position not in in_threads and (text := formatter.format_orphan(msg))
+    ]
+    if orphans:
+        lines.append("#### Messages with a missing parent\n")
+        for position, text in orphans:
+            add_message(position, text)
+        lines.append("")
 
     lines.append("")
-    return "\n".join(lines)
+    return RenderedConversation("\n".join(lines), formatter.unrendered)
+
+
+def conversation_to_markdown(
+    conv: ConversationDetailDict, attachments: Mapping[str, str] | None = None
+) -> str:
+    """
+    `render_conversation`, for callers with nowhere to report to: just the markdown.
+
+    `attachments` is its `saved_images`. Without it (e.g. a single-file export, which
+    saves no images) every image is marked as not downloaded.
+    """
+    return render_conversation(conv, attachments or {}).markdown
 
 
 def slugify(s: str, fallback: str = "untitled") -> str:

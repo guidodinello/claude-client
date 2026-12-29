@@ -179,8 +179,8 @@ class Transport:
         Like `get`, for a file instead of an API call.
 
         A file's 403 needn't carry the JSON body an API error has, so here a 403 with no
-        sign of Cloudflare or of an invalid token is a refusal of that file, not an
-        unrecognized block.
+        sign of Cloudflare or of an invalid token only costs that file, instead of being an
+        unrecognized block. The error's `by_claude` says if the refusal is claude.ai's own.
         """
         resp = self._send_get(url)
         if (
@@ -188,7 +188,7 @@ class Transport:
             and not _is_cloudflare_challenge(resp)
             and not _is_invalid_session(resp)
         ):
-            raise ForbiddenError(_FORBIDDEN_ERROR_MSG)
+            raise ForbiddenError(_FORBIDDEN_ERROR_MSG, by_claude=_is_app_layer_json(resp))
         self._check_auth(resp)
         resp.raise_for_status()
         return resp
@@ -237,7 +237,7 @@ class Transport:
             if _is_invalid_session(resp):
                 raise AuthError(_TOKEN_ERROR_MSG)
             if _is_app_layer_json(resp):
-                raise ForbiddenError(_FORBIDDEN_ERROR_MSG)
+                raise ForbiddenError(_FORBIDDEN_ERROR_MSG, by_claude=True)
             raise CloudflareChallengeError(_UNKNOWN_BLOCK_ERROR_MSG)
         # A real 503/429 from claude.ai's own app layer falls through untouched;
         # raise_for_status() reports it as the HTTP error it actually is.

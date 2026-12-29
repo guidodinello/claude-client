@@ -1,0 +1,39 @@
+{
+  "uuid": "healthy-chat",
+  "name": "Healthy chat",
+  "model": "claude-test-model",
+  "created_at": "2024-01-01T10:00:00Z",
+  "updated_at": "2024-01-01T11:00:00Z",
+  "chat_messages": [
+    {
+      "uuid": "m1",
+      "sender": "human",
+      "parent_message_uuid": "00000000-0000-4000-8000-000000000000",
+      "content": [{"type": "text", "text": "look at these"}, {"type": "text", "text": ""}],
+      "attachments": [],
+      "files": [
+        {"file_kind": "image", "file_uuid": "img-1", "file_name": "a [1]  b.png", "preview_url": "/api/org-1/files/img-1/preview"},
+        {"file_kind": "image", "file_uuid": "img-2", "file_name": "gone.png", "preview_url": "/api/org-1/files/img-2/preview"}
+      ]
+    },
+    {
+      "uuid": "m2",
+      "sender": "assistant",
+      "parent_message_uuid": "m1",
+      "content": [
+        {"type": "thinking", "thinking": "let me see", "summaries": [{"summary": "Seeing"}]},
+        {"type": "tool_use", "name": "search", "input": {"query": "cats"}},
+        {"type": "tool_result", "content": [{"type": "text", "text": "first"}, {"type": "text", "text": ""}, {"type": "custom", "text": "second"}]},
+        {"type": "tool_result", "content": "plain result"},
+        {"type": "tool_result", "content": []},
+        {"type": "tool_result", "content": null},
+        {"type": "text", "text": "done\n\n```python\nprint(1)\n```"}
+      ]
+    },
+    {"uuid": "m3", "sender": "human", "parent_message_uuid": "m2", "content": [{"type": "text", "text": "branch one"}]},
+    {"uuid": "m4", "sender": "human", "parent_message_uuid": "m2", "content": [{"type": "text", "text": "branch two"}]},
+    {"uuid": "m5", "sender": "system", "parent_message_uuid": "m4", "content": [{"type": "text", "text": "note"}]},
+    {"uuid": "m6", "sender": "assistant", "parent_message_uuid": "m5", "content": []},
+    {"uuid": "m7", "sender": "assistant", "parent_message_uuid": "nowhere", "content": [{"type": "text", "text": ""}]}
+  ]
+}
