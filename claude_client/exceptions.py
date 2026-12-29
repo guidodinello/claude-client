@@ -3,10 +3,11 @@ class AuthError(Exception):
 
 
 class ForbiddenError(AuthError):
-    """Raised when claude.ai itself answers 403 Forbidden.
+    """Raised when claude.ai itself refuses one resource with a 403.
 
-    Subclasses AuthError because a 403 can also mean a bad token. The distinct type lets
-    a pull treat it as a refusal of one item, where a 401 stops the run.
+    An invalid token answers 403 too, but with its own error code, and raises a plain
+    AuthError. The distinct type lets a pull treat this one as a refusal of one item.
+    Subclasses AuthError so existing ``except AuthError`` handlers keep working.
     """
 
 

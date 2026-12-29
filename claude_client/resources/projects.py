@@ -10,7 +10,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from .. import _manifest
 from .._files import save_text
-from .._outcome import ItemKind, NotSaved, PullReport, listed_id, printable, stops_run
+from .._outcome import ItemKind, PullReport, item_failure, listed_id, printable
 from .._transport import BASE_URL, Transport
 from ..exceptions import NotFoundError
 from ..models import (
@@ -384,12 +384,9 @@ class ProjectsResource:
                     )
                     entries[uuid] = _manifest.ManifestEntry(filename=slug, updated_at="")
                 except Exception as exc:
-                    if stops_run(exc):
-                        raise
-                    error = exc
-                    failure = NotSaved.from_error(ItemKind.PROJECT, uuid, name, exc)
+                    failure = item_failure(ItemKind.PROJECT, uuid, name, exc)
                     logger.warning("Could not save %s", failure)
-                    logger.debug("Project %s pull failure detail", uuid, exc_info=exc)
+                    error = exc
                     # Keep tracking this uuid's directory even on a first-ever failure (its
                     # dir was already created by `pull`'s mkdir), so a later prune run can
                     # still remove it if the project turns out to be gone for good.

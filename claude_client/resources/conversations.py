@@ -10,7 +10,7 @@ from rich.progress import Progress
 
 from .. import _manifest
 from .._files import save_text
-from .._outcome import ItemKind, NotSaved, PullReport, listed_id, stops_run
+from .._outcome import ItemKind, NotSaved, PullReport, item_failure, listed_id
 from .._transport import BASE_URL, Transport
 from ..models import ChatFileDict, ConversationDetailDict, ConversationDict, Page
 from ..render import conversation_filename, conversation_to_markdown, message_images, slugify
@@ -164,10 +164,7 @@ class ConversationsResource:
                         continue
                     relpath = self._download_attachment(image, out, stem)
                 except Exception as exc:
-                    if stops_run(exc):
-                        raise
-                    failure = NotSaved.from_error(ItemKind.IMAGE, file_uuid, stem, exc)
-                    fetched.failed.append(failure)
+                    fetched.failed.append(item_failure(ItemKind.IMAGE, file_uuid, stem, exc))
                     continue
                 fetched.saved[file_uuid] = relpath
                 fetched.downloaded.append(relpath)
@@ -277,6 +274,7 @@ class ConversationsResource:
     def _save_manifest(
         out: Path,
         report: PullReport,
+        conv_metas: list[ConversationDict],
         entries: dict[str, _manifest.ManifestEntry],
         previous: dict[str, _manifest.ManifestEntry],
         *,
@@ -294,7 +292,8 @@ class ConversationsResource:
         """
         to_save = {**previous, **entries}
         if prune:
-            for uuid, filename in _manifest.prune_targets(previous, entries):
+            listed = {conv["uuid"]: _listed_filename(conv) for conv in conv_metas}
+            for uuid, filename in _manifest.prune_targets(previous, entries, listed):
                 (out / filename).unlink(missing_ok=True)
                 report[filename] = "deleted"
                 if uuid in entries:
@@ -326,7 +325,7 @@ class ConversationsResource:
             conv_metas, out, force=force, progress=progress, label=label, report=report
         )
 
-        self._save_manifest(out, report, entries, previous, prune=prune)
+        self._save_manifest(out, report, conv_metas, entries, previous, prune=prune)
 
     def pull(
         self,
@@ -342,8 +341,9 @@ class ConversationsResource:
         Images uploaded to a conversation are saved under
         `attachments/<conversation_uuid>/` and linked inline at the message they were
         attached to. An image already on disk is never re-downloaded. A failed image
-        download is logged and reported "failed" under its path (without extension),
-        never aborting the conversation or the run.
+        download is logged and reported "failed" under its path (without extension), and
+        the conversation is still saved. The exception is an error that stops the run (an
+        expired token, a Cloudflare block, an unusable disk): like anywhere else, it raises.
 
         Incremental over the network via a sidecar manifest keyed by conversation uuid: a
         conversation whose remote `updated_at` matches the manifest and whose local file
@@ -421,11 +421,12 @@ class ConversationsResource:
         last one), and their `entries` are merged before the final save.
 
         A failed conversation is handled exactly like in `pull()` — reported in the
-        result, never aborting the run. But unlike `pull_all`'s per-project isolation, a
-        `list_standalone()` failure (the listing call itself, not a single conversation)
-        in any one org fails this call entirely rather than skipping that org —
-        deliberately simpler, matching how `self.list()` is allowed to propagate elsewhere
-        in this SDK. Revisit only if a real multi-org account hits this in practice.
+        result, and the rest still pulled unless the error stops the run. But unlike
+        `pull_all`'s per-project isolation, a `list_standalone()` failure (the listing call
+        itself, not a single conversation) in any one org fails this call entirely rather
+        than skipping that org — deliberately simpler, matching how `self.list()` is allowed
+        to propagate elsewhere in this SDK. Revisit only if a real multi-org account hits
+        this in practice.
         """
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
@@ -433,11 +434,14 @@ class ConversationsResource:
         report = PullReport()
         entries: dict[str, _manifest.ManifestEntry] = {}
         previous: dict[str, _manifest.ManifestEntry] = {}
+        conv_metas: list[ConversationDict] = []
         with Progress() as progress:
             for org_id in self._t.chat_capable_org_ids():
                 scoped = type(self)(self._t.scoped(org_id))
+                listed = scoped.list_standalone()
+                conv_metas.extend(listed)
                 org_entries, previous = scoped._pull_conversations(
-                    scoped.list_standalone(),
+                    listed,
                     out,
                     force=force,
                     progress=progress,
@@ -446,5 +450,5 @@ class ConversationsResource:
                 )
                 entries.update(org_entries)
 
-        self._save_manifest(out, report, entries, previous, prune=prune)
+        self._save_manifest(out, report, conv_metas, entries, previous, prune=prune)
         return report

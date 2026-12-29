@@ -92,6 +92,17 @@ current design since all four HTTP verbs call `_check_auth` unconditionally,
 so it would be a new public method rather than a flag; left for a separate PR
 if it's ever needed again.
 
+## Follow-up: an invalid token has its own error code (2026-12-29)
+
+Step 2 above says the body can't tell an invalid token from a real permission error. It
+can. Probed live: with an invalid token, every endpoint answers `403` with a claude.ai JSON
+body where `error.type` is the generic `permission_error`, but `error.details.error_code` is
+`account_session_invalid`.
+
+So a `403` with that code now raises a plain `AuthError` with the same message as a `401`,
+and stops a pull. Any other claude.ai `403` raises `ForbiddenError` (a subclass of
+`AuthError`) and only costs the item it was for.
+
 ## Status
 
 Fixed.

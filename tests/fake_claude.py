@@ -48,6 +48,17 @@ def status(code: int) -> FakeResponse:
     return FakeResponse.of({"error": {"type": "synthetic"}}, code)
 
 
+# What every endpoint answers to an invalid token (probed live on 2026-12-29).
+DEAD_TOKEN = FakeResponse.of(
+    {
+        "type": "error",
+        "error": {
+            "type": "permission_error",
+            "details": {"error_code": "account_session_invalid"},
+        },
+    },
+    403,
+)
 CLOUDFLARE = FakeResponse("<html></html>", 403, {"cf-mitigated": "challenge"})
 MALFORMED = FakeResponse('{"cut": ', 200, _JSON)
 
@@ -80,6 +91,9 @@ class FakeClaude:
         # {org: {path: (version, content)}}; an org that is absent answers 404.
         self.memory: dict[str, dict[str, tuple[str, str | None]]] = {ORG: {}}
         self.faults: dict[str, Exception | FakeResponse] = {}
+        # From the first request matching this on, every answer is DEAD_TOKEN.
+        self.token_dies_at: str | None = None
+        self.token_is_dead = False
 
     def add_project(self, uuid: str, name: str | None = "Project", *, org: str = ORG) -> str:
         self.projects[uuid] = {
@@ -124,8 +138,15 @@ class FakeClaude:
             yield self
 
     def _answer(self, url: str, payload: dict | None) -> FakeResponse:
+        def asks_for(fragment: str) -> bool:
+            return fragment in url or bool(payload and fragment == payload.get("path"))
+
+        if self.token_dies_at and asks_for(self.token_dies_at):
+            self.token_is_dead = True
+        if self.token_is_dead:
+            return DEAD_TOKEN
         for fragment, fault in self.faults.items():
-            if fragment in url or (payload and fragment == payload.get("path")):
+            if asks_for(fragment):
                 if isinstance(fault, Exception):
                     raise fault
                 return fault

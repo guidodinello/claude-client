@@ -55,7 +55,8 @@ call that finds them (no separate per-doc fetch), so they're incremental by cont
 no extra round-trip, and still support pruning.
 
 Every pull command exits 1 if anything could not be saved, and lists each item with its
-reason on stderr. Everything else is still pulled.
+reason on stderr. The rest is still pulled, except what's under a project that failed as a
+whole (see [What a pull reports](#what-a-pull-reports)).
 
 ```bash
 # List projects across every chat-capable org on the account
@@ -229,13 +230,20 @@ remote id and the reason. `projects.pull` and `projects.pull_all` results carry 
 | `failed` | An image or a memory file that failed |
 | `rejected` | A memory file with an unsafe path |
 
-An item that wasn't saved keeps its previous local copy, is never pruned, and is tried again
-on the next run. Reasons only hold codes and error names, never a token or any content.
+An item that wasn't saved keeps its previous local copy, which is never pruned, and is tried
+again on the next run. The exception is a failed `--force` pull of a conversation or memory
+file that hasn't changed on the web: the next plain run reports it `unchanged` without
+fetching it, so repeat the `--force`. Reasons only hold codes and error names, never a token
+or any content.
 
-Some errors aren't about one item, so they raise instead: an expired token (401), a
-Cloudflare block, an unusable disk (full, read-only) and a failed listing. In `pull_all`, a
-failed docs or conversations listing only fails that project. A 403 from claude.ai on one
-item only costs that item.
+Some errors aren't about one item, so they raise instead: an invalid or expired token, a
+Cloudflare block, an unusable disk (full, read-only) and a failed listing. Any other 403 from
+claude.ai only costs the item it was for.
+
+A project can also fail as a whole: if its details, its memory (`/memory`), its `project.md`,
+or its docs or conversations listing fails, what comes after that in the project isn't
+pulled. In `pull_all` that project gets `ok=False` and the others go on; `project pull` and
+`projects.pull` raise.
 
 ## Development
 

@@ -30,9 +30,9 @@ _TOKEN_ERROR_MSG = (
     "Session token is invalid or expired. Refresh CLAUDE_SESSION_TOKEN from claude.ai."
 )
 _FORBIDDEN_ERROR_MSG = (
-    "claude.ai returned 403 Forbidden. This may mean the session token is invalid or "
-    "expired (refresh CLAUDE_SESSION_TOKEN if so), or that the account lacks permission "
-    "for this resource — a 403 body doesn't distinguish the two."
+    "claude.ai returned 403 Forbidden. This may mean the account lacks permission for this "
+    "resource. An invalid session token has its own error code, which this response doesn't "
+    "carry."
 )
 _CLOUDFLARE_ERROR_MSG = (
     "Request was blocked by Cloudflare before reaching claude.ai — this is not a "
@@ -56,6 +56,23 @@ _CHALLENGE_BODY_MARKERS = (
     "cf-browser-verification",
     "Attention Required",
 )
+
+
+# `error.details.error_code` of the 403 every endpoint answers to an invalid token. Its
+# `error.type` is a generic "permission_error" (probed live on 2026-12-29).
+_INVALID_SESSION_CODE = "account_session_invalid"
+
+
+def _is_invalid_session(resp: requests.Response) -> bool:
+    """True if a 403 says the session token itself is invalid. False for any odd body."""
+    try:
+        body = resp.json()
+    except (UnicodeDecodeError, ValueError):
+        return False
+    match body:
+        case {"error": {"details": {"error_code": code}}}:
+            return code == _INVALID_SESSION_CODE
+    return False
 
 
 def _is_app_layer_json(resp: requests.Response) -> bool:
@@ -162,10 +179,15 @@ class Transport:
         Like `get`, for a file instead of an API call.
 
         A file's 403 needn't carry the JSON body an API error has, so here a 403 with no
-        sign of Cloudflare is a refusal of that file, not an unrecognized block.
+        sign of Cloudflare or of an invalid token is a refusal of that file, not an
+        unrecognized block.
         """
         resp = self._send_get(url)
-        if resp.status_code == HTTPStatus.FORBIDDEN and not _is_cloudflare_challenge(resp):
+        if (
+            resp.status_code == HTTPStatus.FORBIDDEN
+            and not _is_cloudflare_challenge(resp)
+            and not _is_invalid_session(resp)
+        ):
             raise ForbiddenError(_FORBIDDEN_ERROR_MSG)
         self._check_auth(resp)
         resp.raise_for_status()
@@ -212,6 +234,8 @@ class Transport:
             # otherwise slip past as "app-layer" and get misreported as a token error.
             if _is_cloudflare_challenge(resp):
                 raise CloudflareChallengeError(_CLOUDFLARE_ERROR_MSG)
+            if _is_invalid_session(resp):
+                raise AuthError(_TOKEN_ERROR_MSG)
             if _is_app_layer_json(resp):
                 raise ForbiddenError(_FORBIDDEN_ERROR_MSG)
             raise CloudflareChallengeError(_UNKNOWN_BLOCK_ERROR_MSG)

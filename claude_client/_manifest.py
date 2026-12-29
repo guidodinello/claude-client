@@ -9,6 +9,7 @@ only disambiguates on collision (see `docs.py::_resolve_doc_filenames`).
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -77,7 +78,9 @@ def save(directory: Path, entries: dict[str, ManifestEntry]) -> None:
 
 
 def prune_targets(
-    previous: dict[str, ManifestEntry], current: dict[str, ManifestEntry]
+    previous: dict[str, ManifestEntry],
+    current: dict[str, ManifestEntry],
+    listed: Mapping[str, str] | None = None,
 ) -> list[tuple[str, str]]:
     """
     (uuid, filename) pairs from a prior manifest that no longer belong to any uuid
@@ -92,14 +95,29 @@ def prune_targets(
     that some *other* uuid claims in `current`: that guards against pruning a file that
     was just written under a reused/colliding name (e.g. a freed filename picked up by
     a new doc, or a slugify collision across orgs).
+
+    `listed` maps the uuid of every item in this run's remote listing to the filename it
+    should have. If the item wasn't saved, that filename is never returned either,
+    whatever uuid `previous` has it under: the file may be the item's last good copy (a
+    doc pushed again gets a new uuid under the same name). Those names are compared
+    ignoring case, since on some filesystems they are the same file. A pull whose items
+    can fail must pass it.
     """
     current_filenames = {entry.filename for entry in current.values()}
+    # Not saved: no entry this run, or still the one carried over from the last run.
+    unsaved_filenames = {
+        filename.casefold()
+        for uuid, filename in (listed or {}).items()
+        if current.get(uuid) == previous.get(uuid)
+    }
     targets = []
     for uuid, entry in previous.items():
         current_entry = current.get(uuid)
         if current_entry is not None and current_entry.filename == entry.filename:
             continue
         if entry.filename in current_filenames:
+            continue
+        if entry.filename.casefold() in unsaved_filenames:
             continue
         targets.append((uuid, entry.filename))
     return targets

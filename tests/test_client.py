@@ -189,9 +189,9 @@ def test_check_auth_401_is_plain_auth_error_not_cloudflare(mock_req, client):
 
 @patch("claude_client._transport.requests")
 def test_check_auth_403_app_layer_json_is_hedged_auth_error(mock_req, client):
-    """A 403 that parses as claude.ai's own JSON error body may be a token problem
-    or a real permission error (e.g. wrong-org access) — the body shape alone can't
-    tell them apart, so the message must not claim expiry unconditionally."""
+    """A 403 with claude.ai's own JSON error body, but not the error code of an invalid
+    token, is probably a real permission error (e.g. wrong-org access): the message must
+    not claim expiry."""
     mock_req.get.return_value = _mock_response(
         {"error": {"type": "permission_error"}},
         status_code=403,

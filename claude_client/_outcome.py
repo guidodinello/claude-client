@@ -7,6 +7,7 @@ error costs one item or the whole run; nothing else catches errors by type for t
 from __future__ import annotations
 
 import errno
+import traceback
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -119,6 +120,21 @@ class NotSaved:
         return printable(f"{self.kind} {item}: {self.reason}")
 
 
+def item_failure(kind: ItemKind, id: str, name: str, exc: Exception) -> NotSaved:
+    """
+    Turn an error into one item's failure, or raise it again if it stops the run.
+
+    Since the error goes no further, its stack is logged at debug: frames only, because
+    the message can hold content (see `_describe`).
+    """
+    if stops_run(exc):
+        raise exc
+    failure = NotSaved.from_error(kind, id, name, exc)
+    frames = "".join(traceback.format_tb(exc.__traceback__))
+    logger.debug("Where it failed: %s\n%s", failure, frames)
+    return failure
+
+
 class PullReport(dict[str, str]):
     """
     What a pull did: `{name: status}`, plus `not_saved` for what it couldn't save.
@@ -147,9 +163,7 @@ class PullReport(dict[str, str]):
         try:
             yield
         except Exception as exc:
-            if stops_run(exc):
-                raise
-            self.fail(NotSaved.from_error(kind, id, name, exc), status=status)
+            self.fail(item_failure(kind, id, name, exc), status=status)
 
 
 def listed_id(entry: Mapping, key: str = "uuid") -> str:

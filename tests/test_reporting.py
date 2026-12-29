@@ -13,7 +13,16 @@ from curl_cffi.requests.exceptions import RequestException, Timeout
 from claude_client import AuthError, ClaudeClient, ProjectPullResult, cli
 from claude_client._manifest import MANIFEST_NAME
 
-from .fake_claude import CLOUDFLARE, MALFORMED, ORG, FakeClaude, FakeResponse, image, status
+from .fake_claude import (
+    CLOUDFLARE,
+    DEAD_TOKEN,
+    MALFORMED,
+    ORG,
+    FakeClaude,
+    FakeResponse,
+    image,
+    status,
+)
 
 TOKEN = "sk-ant-sid01-marker-token"
 SECRET = "marker message text"
@@ -65,7 +74,7 @@ ITEM_FAILURES = {
         "malformed",
     ),
 }
-RUN_FAILURES = {"401": status(401), "cloudflare": CLOUDFLARE}
+RUN_FAILURES = {"401": status(401), "dead token": DEAD_TOKEN, "cloudflare": CLOUDFLARE}
 
 
 def _pull_project_chats(client, out):
@@ -129,6 +138,69 @@ def test_a_full_disk_stops_the_run(server, client, tmp_path, pull, project):
         pytest.raises(OSError, match="No space left"),
     ):
         pull(client, tmp_path)
+
+
+# ------------------------------------------------------- a 403: the item or the token?
+
+
+def _pull_memory(client, out):
+    return client.memory.pull(out)
+
+
+@pytest.mark.parametrize(
+    ("pull", "dies_at"),
+    [
+        pytest.param(_pull_everything, "/projects/p1/docs", id="pull_all, project"),
+        pytest.param(_pull_everything, "/chat-0?", id="pull_all, chat"),
+        pytest.param(_pull_standalone, "/chat-s?", id="pull_standalone"),
+        pytest.param(_pull_standalone, "/files/", id="pull_standalone, image"),
+        pytest.param(_pull_memory, "/a.md", id="memory.pull"),
+    ],
+)
+def test_a_token_that_dies_after_the_listing_stops_the_run(server, client, tmp_path, pull, dies_at):
+    server.add_project(P)
+    server.add_project("p2", "Second")
+    server.add_chat("chat-0", project=P)
+    server.add_chat("chat-s", files=[image("img-1")])
+    server.memory[ORG] = {"/a.md": ("v1", "a"), "/b.md": ("v1", "b")}
+    server.token_dies_at = dies_at
+
+    with pytest.raises(AuthError):
+        pull(client, tmp_path)
+
+
+def test_one_forbidden_chat_among_good_ones_costs_only_itself(server, client, tmp_path):
+    server.add_chat("good-1", "first")
+    server.add_chat(BAD, "bad")
+    server.add_chat("good-2", "last")
+    server.faults[f"/{BAD}?"] = status(403)
+
+    result = client.conversations.pull_standalone(tmp_path)
+
+    assert _reported(result) == [("conversation", BAD, "forbidden")]
+    assert list(result.values()).count("created") == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        None,
+        "account_session_invalid",
+        {"details": None},
+        {"details": "account_session_invalid"},
+        {"details": [{"error_code": "account_session_invalid"}]},
+        {"details": {"error_code": None}},
+        {"details": {"error_code": "something_else"}},
+    ],
+)
+@pytest.mark.parametrize("fragment", [f"/{BAD}?", "/files/img-1"], ids=["chat", "image"])
+def test_any_other_403_body_only_costs_the_item(server, client, tmp_path, fragment, error):
+    server.add_chat(BAD, "bad", files=[image("img-1")])
+    server.faults[fragment] = FakeResponse.of({"error": error}, 403)
+
+    result = client.conversations.pull_standalone(tmp_path)
+
+    assert [n.cause for n in result.not_saved] == ["forbidden"]
 
 
 # --------------------------------------------------------------------- conversations
@@ -315,6 +387,61 @@ def test_a_local_doc_cut_mid_character_is_rewritten(server, client, tmp_path):
     assert (tmp_path / "notes.md").read_text() == "ñ"
 
 
+@pytest.mark.parametrize("content", [{}, {"content": HALF_EMOJI}], ids=["missing", "malformed"])
+def test_prune_keeps_the_copy_of_a_doc_pushed_again_that_failed(server, client, tmp_path, content):
+    """Pushing a doc again gives it a new uuid under the same name."""
+    server.add_project(P)
+    server.add_doc(P, "d1", "notes.md", content="good copy")
+    client.docs.pull(P, tmp_path)
+    server.docs[P].clear()
+    server.add_doc(P, "d2", "notes.md", **content)
+
+    result = client.docs.pull(P, tmp_path, prune=True)
+
+    assert list(result) == ["notes.md"]
+    assert result["notes.md"] in {"content_missing", "not_saved"}
+    assert (tmp_path / "notes.md").read_text() == "good copy"
+
+    # Once it's really gone, it's pruned.
+    server.docs[P].clear()
+    assert client.docs.pull(P, tmp_path, prune=True) == {"notes.md": "deleted"}
+
+
+def test_prune_keeps_both_names_of_a_doc_whose_rename_failed(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "old.md", content="one")
+    server.add_doc(P, "d2", "new.md", content="two")
+    client.docs.pull(P, tmp_path)
+    server.docs[P].clear()
+    server.add_doc(P, "d1", "new.md", content=HALF_EMOJI)
+
+    result = client.docs.pull(P, tmp_path, prune=True)
+
+    assert result == {"new.md": "not_saved"}
+    assert (tmp_path / "old.md").read_text() == "one"
+    assert (tmp_path / "new.md").read_text() == "two"
+
+
+@pytest.mark.parametrize("renamed", [False, True])
+def test_prune_keeps_a_file_that_a_failed_conversation_would_have(
+    server, client, tmp_path, renamed
+):
+    """File names only carry the first 8 characters of the uuid."""
+    server.add_chat("aaaaaaaa-1", "same", "good copy")
+    if renamed:
+        server.add_chat("aaaaaaaa-2", "other", "second")
+    client.conversations.pull_standalone(tmp_path)
+    server.conversations.clear()
+    server.add_chat("aaaaaaaa-2", "same", updated_at="t2")
+    server.faults["/aaaaaaaa-2?"] = status(500)
+
+    result = client.conversations.pull_standalone(tmp_path, prune=True)
+
+    assert "deleted" not in result.values()
+    assert "good copy" in (tmp_path / "same-aaaaaaaa.md").read_text()
+    assert (tmp_path / "other-aaaaaaaa.md").exists() is renamed
+
+
 # -------------------------------------------------------------------------- pull_all
 
 
@@ -427,10 +554,14 @@ def test_reasons_never_carry_the_token_or_conversation_text(
     server.faults["/chat-c?"] = FakeResponse(f'{{"{leaky}', 200)
     server.add_project("p2", "Second")
     server.projects["p2"]["description"] = f"{leaky} {HALF_EMOJI}"
+    server.add_project("p3", "Third")
+    server.faults["/projects/p3/docs"] = RequestException(leaky)
+    server.add_chat("chat-d", "d", project=P, files=[image("img-1")])
+    server.faults["/files/img-1"] = RequestException(leaky)
 
     result = client.projects.pull_all(tmp_path)
 
-    assert len(result.not_saved) == 4
+    assert len(result.not_saved) == 6
     captured = capsys.readouterr()
     seen = [n.reason for n in result.not_saved]
     seen += [repr(result.not_saved), repr(result), repr(result.projects), caplog.text]
@@ -438,6 +569,19 @@ def test_reasons_never_carry_the_token_or_conversation_text(
     for text in seen:
         assert SECRET not in text
         assert TOKEN not in text
+
+
+def test_a_swallowed_error_says_where_it_happened(server, client, tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    server.add_chat("chat-a", "a", None)
+    server.add_chat("chat-b", "b", files=[image("img-1")])
+    server.faults["/files/img-1"] = Timeout("slow", 28)
+
+    client.conversations.pull_standalone(tmp_path)
+
+    debug = "\n".join(r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG)
+    assert "in format_content" in debug
+    assert "in _download_attachment" in debug
 
 
 # ------------------------------------------------------------------------------- cli

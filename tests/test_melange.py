@@ -351,6 +351,18 @@ def test_pull_prune_keeps_the_copy_of_a_rejected_entry(server, client, tmp_path)
     assert (moved / "x.md").read_text() == "mine"
 
 
+def test_pull_prune_keeps_the_copy_of_an_entry_whose_rename_failed(server, client, tmp_path):
+    """Where names ignore case, both paths are the same file."""
+    server.orgs[ORG_ID] = {"/notes.md": ("v1", "good copy")}
+    client.memory.pull(tmp_path)
+    server.orgs[ORG_ID] = {"/Notes.md": ("v2", None)}
+
+    results = client.memory.pull(tmp_path, prune=True)
+
+    assert results == {f"{ORG_ID}/Notes.md": "failed"}
+    assert (tmp_path / ORG_ID / "notes.md").read_text() == "good copy"
+
+
 def test_pull_propagates_non_404_listing_errors(server, client, tmp_path):
     server.orgs = {ORG_ID: {"/profile.md": ("v1", "me")}}
     server.list_status[ORG_ID] = 500

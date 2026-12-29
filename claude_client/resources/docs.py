@@ -187,7 +187,7 @@ class DocsResource:
 
         to_save = {**previous, **entries}
         if prune:
-            for uuid, filename in _manifest.prune_targets(previous, entries):
+            for uuid, filename in _manifest.prune_targets(previous, entries, filenames):
                 (out / filename).unlink(missing_ok=True)
                 report[filename] = "deleted"
                 to_save.pop(uuid, None)
