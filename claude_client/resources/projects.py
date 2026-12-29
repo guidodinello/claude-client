@@ -400,6 +400,7 @@ class ProjectsResource:
         """
         out_root = Path(out_dir)
         projects = self.list()
+        out_root.mkdir(parents=True, exist_ok=True)
         previous = _manifest.load(out_root)
         slugs = _resolve_project_slugs(projects, previous)
 

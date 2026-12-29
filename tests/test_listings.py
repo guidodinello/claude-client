@@ -7,11 +7,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from curl_cffi.requests.exceptions import RequestException
 
-from claude_client import AuthError, ClaudeClient
+from claude_client import AuthError, ClaudeClient, _manifest
 from claude_client.resources.conversations import _STANDALONE_PAGE_LIMIT
 
-from .fake_claude import DEAD_TOKEN, FakeClaude, FakeResponse
+from .fake_claude import DEAD_TOKEN, FakeClaude, FakeResponse, status
 
 P = "p1"
 WORKERS = 5
@@ -121,6 +122,26 @@ def test_a_page_with_nothing_new_that_promises_more_fails_the_listing(
         ("project", P, "malformed")
     ]
     assert sorted(tmp_path.rglob("*")) == before
+
+
+# --------------------------------------------------------- an account with nothing in it
+
+
+def test_a_new_directory_for_an_account_without_projects(server, client, tmp_path):
+    out = tmp_path / "new" / "mirror"
+
+    assert client.projects.pull_all(out) == {}
+    assert _manifest.load(out) == {}
+    assert out.is_dir()
+
+
+def test_a_failed_project_listing_creates_nothing(server, client, tmp_path):
+    server.faults["/projects"] = status(500)
+
+    with pytest.raises(RequestException):
+        client.projects.pull_all(tmp_path / "new")
+
+    assert not (tmp_path / "new").exists()
 
 
 # ----------------------------------------------------------- requests after a hard stop
