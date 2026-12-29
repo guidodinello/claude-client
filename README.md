@@ -189,8 +189,8 @@ client.projects.pull_all("./all-projects/")  # every project, every org
 client.projects.pull_all("./all-projects/", prune=True)  # also remove deleted projects' dirs
 
 # pull_all returns {project name: ProjectPullResult}: truthy if its pull ran to the end
-# and its project.md was saved, and .error holds the exception if it didn't, so callers can implement their own
-# per-project retry/backoff instead of the library absorbing per-project failures.
+# and its project.md was saved. Otherwise .error holds the exception, so callers can implement
+# their own per-project retry/backoff instead of the library absorbing per-project failures.
 results = client.projects.pull_all("./all-projects/")
 failed = {name: result.error for name, result in results.items() if not result}
 # Projects can share a name, and a dict only shows the last one: .projects has them all.
