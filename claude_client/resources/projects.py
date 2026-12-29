@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+from collections import Counter
 from pathlib import Path
 
 from logger import get_logger
@@ -54,30 +55,34 @@ def _resolve_project_slugs(
     otherwise both write to `out_root / slug`, silently mixing their docs and
     conversations together. Mirrors `docs.py::_resolve_doc_filenames`.
 
-    A uuid already in the manifest keeps its previously-assigned directory (`stable`
-    below) rather than being re-slugified from scratch every run — otherwise, if a
-    colliding sibling later disappeared, the survivor's slug would drop its
-    disambiguating suffix and rename-then-prune its own directory for no reason other
-    than a sibling being gone from this run's listing. A brand-new uuid only gets a
-    suffix if its bare slug collides with another new uuid this run OR with an
-    already-stable slug on disk.
-    """
-    stable = {uuid: entry.filename for uuid, entry in previous.items()}
-    names = {(uuid := listed_id(project)): _project_name(project, uuid) for _, project in projects}
-    new_candidates = {uuid: slugify(name) for uuid, name in names.items() if uuid not in previous}
-    counts: dict[str, int] = {}
-    for slug in new_candidates.values():
-        counts[slug] = counts.get(slug, 0) + 1
-    taken = set(stable.values())
+    A uuid already in the manifest keeps its previously-assigned directory rather than
+    being re-slugified from scratch every run — otherwise, if a colliding sibling later
+    disappeared, the survivor's slug would drop its disambiguating suffix and
+    rename-then-prune its own directory for no reason other than a sibling being gone from
+    this run's listing. If an older client gave one directory to several of this run's
+    projects, the first in the manifest keeps it.
 
-    resolved = dict(stable)
-    for uuid, slug in new_candidates.items():
-        if counts[slug] > 1 or slug in taken:
-            resolved[uuid] = f"{slug}-{uuid[:8]}"
-        else:
-            resolved[uuid] = slug
-            taken.add(slug)
-    return resolved
+    The others get the shortest name that no one else has or would get too: the bare slug,
+    then with the start of the uuid, then with all of it. Uuids start with the time, so two
+    projects made together have the same start.
+    """
+    names = {(uuid := listed_id(project)): _project_name(project, uuid) for _, project in projects}
+    resolved: dict[str, str] = {}
+    for uuid, entry in previous.items():
+        if uuid in names and entry.filename not in resolved.values():
+            resolved[uuid] = entry.filename
+    taken = {entry.filename for entry in previous.values()}
+
+    pending = {uuid: slugify(name) for uuid, name in names.items() if uuid not in resolved}
+    for with_uuid in ("{slug}", "{slug}-{uuid:.8}"):
+        wanted = {uuid: with_uuid.format(slug=slug, uuid=uuid) for uuid, slug in pending.items()}
+        counts = Counter(wanted.values())
+        for uuid, name in wanted.items():
+            if counts[name] == 1 and name not in taken:
+                resolved[uuid] = name
+                del pending[uuid]
+        taken.update(resolved.values())
+    return resolved | {uuid: f"{slug}-{uuid}" for uuid, slug in pending.items()}
 
 
 class ProjectsResource:
@@ -428,6 +433,10 @@ class ProjectsResource:
                 slug = slugs[uuid]
                 docs, conversations, files = PullReport(), PullReport(), PullReport()
                 project_report = PullReport()
+                # Tracked even if its pull fails, and even the first time (its directory was
+                # already created), so a later prune can still remove that directory if the
+                # project turns out to be gone for good.
+                entries[uuid] = _manifest.ManifestEntry(filename=slug, updated_at="")
                 try:
                     error = resource._pull_worker(
                         uuid,
@@ -440,15 +449,9 @@ class ProjectsResource:
                         files=files,
                         project_report=project_report,
                     )
-                    entries[uuid] = _manifest.ManifestEntry(filename=slug, updated_at="")
                 except Exception as exc:
                     project_report.fail(item_failure(ItemKind.PROJECT, uuid, name, exc))
                     error = exc
-                    # Keep tracking this uuid's directory even on a first-ever failure (its
-                    # dir was already created by `pull`'s mkdir), so a later prune run can
-                    # still remove it if the project turns out to be gone for good.
-                    fallback = _manifest.ManifestEntry(filename=slug, updated_at="")
-                    entries[uuid] = previous.get(uuid, fallback)
                 results[name] = ProjectPullResult(
                     ok=error is None,
                     error=error,
@@ -468,7 +471,8 @@ class ProjectsResource:
         if prune:
             for uuid, slug in _manifest.prune_targets(previous, entries):
                 shutil.rmtree(out_root / slug, ignore_errors=True)
-                to_save.pop(uuid, None)
+                if uuid not in entries:
+                    to_save.pop(uuid, None)
                 if not (out_root / slug).exists():
                     results.deleted.append(slug)
 

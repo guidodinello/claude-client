@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import shutil
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -97,6 +97,54 @@ class _FetchedConversation:
     failed: list[NotSaved] = field(default_factory=list)  # images, named by their stem
     # Images there is no point in asking for again.
     unrendered: UnrenderedCounts = field(default_factory=Counter)
+
+
+class _Filenames:
+    """
+    The file name of every conversation in one run, so that no two share one.
+
+    A conversation gets its short name (see `conversation_filename`) unless another one has it
+    in the manifest, wants it in this run's listing, or took it during the run. Then it gets
+    the one with its full uuid. Whichever it has in the manifest, it keeps, for as long as its
+    title gives that name: a twin that comes or goes doesn't rename it.
+    """
+
+    def __init__(
+        self, listed: list[ConversationDict], previous: dict[str, _manifest.ManifestEntry]
+    ) -> None:
+        self._kept = {uuid: entry.filename for uuid, entry in previous.items()}
+        self._claims: dict[str, set[str]] = defaultdict(set)
+        for uuid, filename in self._kept.items():
+            self._claims[filename].add(uuid)
+        for conv in listed:
+            self._claims[conversation_filename(conv)].add(listed_id(conv))
+
+        # Conversations that an older client saved in one file, which has only one of them. All
+        # must be fetched to tell them apart, and then the first one keeps the file. Those no
+        # longer on the web don't count: their entry may never leave the manifest.
+        by_filename: dict[str, list[str]] = defaultdict(list)
+        on_the_web = {listed_id(conv) for conv in listed}
+        for uuid, filename in self._kept.items():
+            if uuid in on_the_web:
+                by_filename[filename].append(uuid)
+        self.sharing: set[str] = set()
+        for uuids in by_filename.values():
+            if len(uuids) > 1:
+                self.sharing.update(uuids)
+                for uuid in uuids[1:]:
+                    del self._kept[uuid]
+
+    def choose(self, uuid: str, conv: ConversationDetailDict) -> str:
+        """The name to save `conv` under. From then on, it's taken."""
+        short = conversation_filename(conv)
+        full = conversation_filename(conv, full_uuid=True)
+        kept = self._kept.get(uuid)
+        if kept in (short, full):
+            filename = kept
+        else:
+            filename = full if self._claims[short] - {uuid} else short
+        self._claims[filename].add(uuid)
+        return filename
 
 
 class ConversationsResource:
@@ -232,22 +280,23 @@ class ConversationsResource:
         self,
         conv_metas: list[ConversationDict],
         out: Path,
+        previous: dict[str, _manifest.ManifestEntry],
+        names: _Filenames,
         *,
         force: bool,
         progress: Progress,
         label: str,
         report: PullReport,
-    ) -> tuple[dict[str, _manifest.ManifestEntry], dict[str, _manifest.ManifestEntry]]:
+    ) -> dict[str, _manifest.ManifestEntry]:
         """
         Fetch/render/skip each conversation in `conv_metas` into `out`.
 
         Shared by `pull` (project-scoped) and `pull_standalone` (account-wide) — the
         incremental-skip and manifest-entry logic is identical either way, only the
         source of `conv_metas` differs. Fills the caller's `report`, so what was done is
-        known even if this raises. Returns (entries, previous): `entries`
-        holds only uuids confirmed present this run (see the inline comment below for
-        why that's kept separate from what eventually gets saved), and `previous` is
-        returned so callers can compute `to_save` and prune targets themselves.
+        known even if this raises. `previous` is the manifest of `out`, and `names` covers
+        the whole run. Returns only the entries of uuids confirmed present this run (see the
+        inline comment below for why that's kept separate from what eventually gets saved).
 
         `progress` is an already-open `rich.progress.Progress` owned by the caller (see
         `pull`/`pull_standalone`) — this method only adds its own task to it, under
@@ -276,7 +325,6 @@ class ConversationsResource:
         entry, or gets none: it must not look like one that is only missing an image. One
         that comes with nothing to show, because its content is missing, counts as failed.
         """
-        previous = _manifest.load(out)
         # uuids confirmed present this run — see docs.py::pull for why this is kept
         # separate from what gets saved (stale, remote-absent entries must survive a
         # non-prune run so a later --prune can still find them).
@@ -294,6 +342,7 @@ class ConversationsResource:
                 and prior.updated_at
                 and prior.updated_at == conv_meta.get("updated_at")
                 and (out / prior.filename).exists()
+                and uuid not in names.sharing
                 and (prior.render_version or 0) >= RENDER_VERSION
                 and all((out / relpath).exists() for relpath in prior.attachments or ())
             ):
@@ -302,7 +351,7 @@ class ConversationsResource:
             to_fetch.append((uuid, conv_meta))
 
         if not to_fetch:
-            return entries, previous
+            return entries
 
         task_id = progress.add_task(label, total=len(to_fetch))
         stopped_by: list[Exception] = []
@@ -332,10 +381,10 @@ class ConversationsResource:
                     for failure in fetched.failed:
                         report.fail(failure, status="failed")
 
-                    filename = conversation_filename(fetched.conv)
                     rendered = render_conversation(fetched.conv, fetched.saved)
                     if rendered.came_empty:
                         raise ValueError("claude.ai sent the conversation without its content")
+                    filename = names.choose(uuid, fetched.conv)
                     report[filename] = save_text(out / filename, rendered.markdown, force=force)
                     # The chat's own date: it may have been edited since it was listed.
                     updated_at = fetched.conv.get("updated_at") or conv_meta.get("updated_at")
@@ -354,7 +403,7 @@ class ConversationsResource:
             # An error raised here (a full disk) stops the queue too.
             pool.shutdown(cancel_futures=True)
 
-        return entries, previous
+        return entries
 
     @staticmethod
     def _save_manifest(
@@ -363,6 +412,7 @@ class ConversationsResource:
         conv_metas: list[ConversationDict],
         entries: dict[str, _manifest.ManifestEntry],
         previous: dict[str, _manifest.ManifestEntry],
+        names: _Filenames,
         *,
         force: bool,
         prune: bool,
@@ -377,8 +427,9 @@ class ConversationsResource:
         successful listing — a failed one raises before reaching here, so nothing is
         pruned on a failed pull.
 
-        With `force`, a conversation that failed looks unchanged to the next plain run, so
-        its entry loses its `render_version`, which gets it fetched again. That's done after
+        A conversation that failed may look unchanged to the next plain run: with `force`, or
+        if its file is also another's and may have the other's content. So its entry loses its
+        `render_version`, which gets it fetched again. That's done after
         pruning, which tells the failed ones by their entry being the previous one.
         """
         to_save = {**previous, **entries}
@@ -394,10 +445,11 @@ class ConversationsResource:
                 if attachments_dir.exists():
                     shutil.rmtree(attachments_dir)
                     report[f"{ATTACHMENTS_DIR}/{uuid}"] = "deleted"
-        if force:
-            for item in report.not_saved:
-                if item.kind is ItemKind.CONVERSATION and item.id in to_save:
-                    to_save[item.id] = replace(to_save[item.id], render_version=None)
+        for item in report.not_saved:
+            if item.kind is not ItemKind.CONVERSATION or item.id not in to_save:
+                continue
+            if force or item.id in names.sharing:
+                to_save[item.id] = replace(to_save[item.id], render_version=None)
         _manifest.save(out, to_save)
 
     def _pull_into(
@@ -416,11 +468,22 @@ class ConversationsResource:
         out.mkdir(parents=True, exist_ok=True)
 
         conv_metas = self.list(project_id)
-        entries, previous = self._pull_conversations(
-            conv_metas, out, force=force, progress=progress, label=label, report=report
+        previous = _manifest.load(out)
+        names = _Filenames(conv_metas, previous)
+        entries = self._pull_conversations(
+            conv_metas,
+            out,
+            previous,
+            names,
+            force=force,
+            progress=progress,
+            label=label,
+            report=report,
         )
 
-        self._save_manifest(out, report, conv_metas, entries, previous, force=force, prune=prune)
+        self._save_manifest(
+            out, report, conv_metas, entries, previous, names, force=force, prune=prune
+        )
 
     def pull(
         self,
@@ -520,9 +583,9 @@ class ConversationsResource:
 
         `_pull_conversations` is called once per org, through a transport pinned to that
         org (not `self`, which may be unscoped on a multi-org account) — `get()` needs a
-        pinned org to resolve the right one, same as it would if called directly. Each
-        call reloads the same on-disk manifest (harmless: nothing is saved until the very
-        last one), and their `entries` are merged before the final save.
+        pinned org to resolve the right one, same as it would if called directly. Every org
+        is listed before anything is fetched, so that conversations of two orgs can't end up
+        under one file name (see `_Filenames`).
 
         A failed conversation is handled exactly like in `pull()` — reported in the
         result, and the rest still pulled unless the error stops the run. But unlike
@@ -543,23 +606,26 @@ class ConversationsResource:
         out.mkdir(parents=True, exist_ok=True)
 
         report = PullReport()
+        scoped = {org_id: type(self)(self._t.scoped(org_id)) for org_id in org_ids}
+        listed = {org_id: resource.list_standalone() for org_id, resource in scoped.items()}
+        conv_metas = [conv for convs in listed.values() for conv in convs]
+        previous = _manifest.load(out)
+        names = _Filenames(conv_metas, previous)
         entries: dict[str, _manifest.ManifestEntry] = {}
-        previous: dict[str, _manifest.ManifestEntry] = {}
-        conv_metas: list[ConversationDict] = []
         with Progress() as progress:
-            for org_id in org_ids:
-                scoped = type(self)(self._t.scoped(org_id))
-                listed = scoped.list_standalone()
-                conv_metas.extend(listed)
-                org_entries, previous = scoped._pull_conversations(
-                    listed,
+            for org_id, resource in scoped.items():
+                entries |= resource._pull_conversations(
+                    listed[org_id],
                     out,
+                    previous,
+                    names,
                     force=force,
                     progress=progress,
                     label=f"Pulling standalone conversations — org {org_id}",
                     report=report,
                 )
-                entries.update(org_entries)
 
-        self._save_manifest(out, report, conv_metas, entries, previous, force=force, prune=prune)
+        self._save_manifest(
+            out, report, conv_metas, entries, previous, names, force=force, prune=prune
+        )
         return report

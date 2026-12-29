@@ -277,6 +277,13 @@ but doesn't send them counts as failed, so nothing is pruned by mistake. (The st
 raises if a full page brings nothing new, for the same reason.) In `pull_all` that project
 gets `ok=False` and the others go on; `project pull` and `projects.pull` raise.
 
+### Names on disk
+
+A conversation is saved as `<title>-<first 8 characters of its uuid>.md`, and `pull_all` saves a
+project in a folder named after it, with those 8 characters if another project has that name. Uuids
+start with the time, so two items created within about a minute can share them. Then the full uuid
+is used. An item that already has a short name keeps it.
+
 ### What a conversation's Markdown holds
 
 Every message, content block, tool result item, attachment and file is in the `.md`, in full or
