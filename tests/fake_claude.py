@@ -12,12 +12,14 @@ from typing import Self
 from unittest.mock import patch
 from urllib.parse import parse_qsl
 
+import pytest
 from curl_cffi.requests.exceptions import HTTPError
 
 ORG = "org-1"
 ROOT_MESSAGE = "00000000-0000-4000-8000-000000000000"
 IMAGE_BYTES = b"RIFF fake webp"
 PDF_BYTES = b"%PDF fake \xff\x00"
+_MAX_REQUESTS = 2000  # far more than any test needs
 _JSON = {"content-type": "application/json"}
 
 
@@ -194,6 +196,8 @@ class FakeClaude:
             return fragment in url or bool(payload and fragment == payload.get("path"))
 
         self.requested.append(url)
+        if len(self.requested) > _MAX_REQUESTS:
+            pytest.fail("endless requests")  # not an Exception, so no pull can swallow it
         if self.token_dies_at and asks_for(self.token_dies_at):
             self.token_is_dead = True
         if self.token_is_dead:

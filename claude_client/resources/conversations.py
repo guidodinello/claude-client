@@ -75,6 +75,17 @@ def _existing_attachment(out: Path, stem: str) -> str | None:
     return f"{Path(stem).parent.as_posix()}/{match.name}" if match else None
 
 
+def _add_page(listed: dict[str, ConversationDict], page: list[ConversationDict]) -> bool:
+    """
+    Add a listing's page to what's listed so far, by uuid. True if it had anything new.
+
+    A conversation updated while the listing is read moves the others, so one can come twice.
+    """
+    known = len(listed)
+    listed.update({listed_id(conv): conv for conv in page})
+    return len(listed) > known
+
+
 @dataclass(slots=True)
 class _FetchedConversation:
     """A conversation plus the outcome of backing up its images (see `_fetch`)."""
@@ -111,16 +122,22 @@ class ConversationsResource:
         return Page(data=raw["data"], pagination=raw["pagination"])
 
     def list(self, project_id: str) -> list[ConversationDict]:
-        """Fetch every conversation in a project, handling pagination internally."""
-        results: list[ConversationDict] = []
+        """
+        Fetch every conversation in a project, handling pagination internally.
+
+        Raises if claude.ai says there are more but sends no new ones: read as the end of
+        the list, that would let a prune delete the ones that weren't seen.
+        """
+        listed: dict[str, ConversationDict] = {}
         offset = 0
         while True:
             page = self._list_page(project_id, limit=_PAGE_LIMIT, offset=offset)
-            results.extend(page.data)
+            has_new = _add_page(listed, page.data)
             if not page.pagination["has_more"]:
-                break
-            offset += _PAGE_LIMIT
-        return results
+                return list(listed.values())
+            if not has_new:
+                raise ValueError("claude.ai listed only some of the project's conversations")
+            offset += len(page.data)
 
     def get(self, conversation_id: str) -> ConversationDetailDict:
         """
@@ -431,12 +448,13 @@ class ConversationsResource:
         `list()`: `chat_conversations` (no project id) returns every conversation in the
         org, project-scoped and standalone alike, distinguished by `project_uuid` (absent
         for standalone ones) — filtered here to standalone only. Unlike `conversations_v2`,
-        this endpoint returns a flat list with no pagination metadata, so termination is
-        "got fewer than asked for". It also tolerates a much larger page size than
+        this endpoint returns a flat list with no pagination metadata, so the list ends at
+        the first page with nothing new. A short page doesn't prove it: the server may cap
+        pages below what was asked for. It also tolerates a much larger page size than
         `conversations_v2`'s de facto 30 (verified: 200 and even 1000 both work), which
         matters once an account has 1000+ conversations.
         """
-        results: list[ConversationDict] = []
+        listed: dict[str, ConversationDict] = {}
         offset = 0
         while True:
             resp = self._t.get(
@@ -444,11 +462,10 @@ class ConversationsResource:
                 f"?limit={_STANDALONE_PAGE_LIMIT}&offset={offset}"
             )
             page = resp.json()
-            results.extend(c for c in page if not c.get("project_uuid"))
-            if len(page) < _STANDALONE_PAGE_LIMIT:
-                break
-            offset += _STANDALONE_PAGE_LIMIT
-        return results
+            # Every conversation counts here: a page may have only ones that are in projects.
+            if not _add_page(listed, page):
+                return [conv for conv in listed.values() if not conv.get("project_uuid")]
+            offset += len(page)
 
     def pull_standalone(
         self, out_dir: str | Path, *, force: bool = False, prune: bool = False
