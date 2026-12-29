@@ -377,6 +377,65 @@ def test_an_unreadable_local_doc_fails_only_that_doc(server, client, tmp_path):
 
     assert result == {"notes.md": "not_saved", "ok.md": "created"}
     assert _reported(result) == [("doc", "d1", "local_file")]
+    assert {path.name for path in tmp_path.iterdir()} == {"notes.md", "ok.md", MANIFEST_NAME}
+
+
+def test_a_local_file_without_read_permission_is_replaced(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "notes.md", content="new")
+    server.add_chat(GOOD, "good", project=P)
+    client.projects.pull(P, tmp_path)
+    for path in (tmp_path / "docs" / "notes.md", tmp_path / "project.md"):
+        path.write_text("unreadable")
+        path.chmod(0)
+    chat = tmp_path / "conversations" / GOOD_MD
+    chat.chmod(0)
+    server.conversations[GOOD]["updated_at"] = "t2"
+
+    result = client.projects.pull(P, tmp_path)
+
+    assert result.not_saved == []
+    assert (tmp_path / "docs" / "notes.md").read_text() == "new"
+    assert "# Project" in (tmp_path / "project.md").read_text()
+    assert "hello" in chat.read_text()
+
+
+def test_a_disk_that_cannot_be_read_still_stops_the_run(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "notes.md", content="a")
+    client.docs.pull(P, tmp_path)
+
+    with (
+        patch.object(Path, "read_bytes", side_effect=OSError(errno.EIO, "I/O error")),
+        pytest.raises(OSError, match="I/O error"),
+    ):
+        client.docs.pull(P, tmp_path)
+
+
+def test_a_write_cut_short_keeps_the_good_copy(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "notes.md", content="good copy")
+    client.docs.pull(P, tmp_path)
+    server.docs[P][0]["content"] = "new"
+
+    def cut_short(path: Path, data: bytes) -> None:
+        with path.open("wb") as file:
+            file.write(data[:1])
+        _disk_full()
+
+    with patch.object(Path, "write_bytes", cut_short), pytest.raises(OSError, match="No space"):
+        client.docs.pull(P, tmp_path)
+
+    assert (tmp_path / "notes.md").read_text() == "good copy"
+    assert {path.name for path in tmp_path.iterdir()} == {"notes.md", MANIFEST_NAME}
+
+
+def test_a_doc_name_almost_too_long_for_the_disk_is_saved(server, client, tmp_path):
+    server.add_project(P)
+    name = f"{'x' * 252}.md"
+    server.add_doc(P, "d1", name, content="a")
+
+    assert client.docs.pull(P, tmp_path) == {name: "created"}
 
 
 def test_a_local_doc_cut_mid_character_is_rewritten(server, client, tmp_path):
