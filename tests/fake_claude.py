@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Self
 from unittest.mock import patch
+from urllib.parse import parse_qsl
 
 from curl_cffi.requests.exceptions import HTTPError
 
@@ -99,6 +100,7 @@ class FakeClaude:
         self.token_is_dead = False
         self.requested: list[str] = []  # every URL asked for, in order
         self.timeouts: dict[str, float] = {}  # the one each URL was last asked for with
+        self.page_cap = 1000  # the most chats a listing page holds, whatever limit it's asked for
 
     def add_project(self, uuid: str, name: str | None = "Project", *, org: str = ORG) -> str:
         self.projects[uuid] = {
@@ -201,7 +203,7 @@ class FakeClaude:
                 if isinstance(fault, Exception):
                     raise fault
                 return fault
-        path = url.removeprefix("https://claude.ai/api/").split("?")[0]
+        path, _, query = url.removeprefix("https://claude.ai/api/").partition("?")
         if path == "organizations":
             return FakeResponse.of(
                 [{"uuid": org, "name": org, "capabilities": ["chat"]} for org in self.orgs]
@@ -223,9 +225,11 @@ class FakeClaude:
                 return FakeResponse.of(self.files[project])
             case ["projects", project, "conversations_v2"]:
                 chats = [c for c in self.conversations.values() if c["project_uuid"] == project]
-                return FakeResponse.of({"data": chats, "pagination": {"has_more": False}})
+                page, has_more = self._page(chats, query)
+                return FakeResponse.of({"data": page, "pagination": {"has_more": has_more}})
             case ["chat_conversations"]:
-                return FakeResponse.of(list(self.conversations.values()) if org == ORG else [])
+                chats = list(self.conversations.values()) if org == ORG else []
+                return FakeResponse.of(self._page(chats, query)[0])
             case ["chat_conversations", uuid]:
                 return FakeResponse.of(self.conversations[uuid])
             case ["memory"]:
@@ -233,6 +237,12 @@ class FakeClaude:
             case ["melange", verb]:
                 return self._melange(org, verb, payload or {})
         raise AssertionError(f"unexpected URL {url}")
+
+    def _page(self, chats: list[dict], query: str) -> tuple[list[dict], bool]:
+        """The chats a listing's `limit` and `offset` ask for, and whether there are more."""
+        asked = {key: int(value) for key, value in parse_qsl(query)}
+        end = asked["offset"] + min(asked["limit"], self.page_cap)
+        return chats[asked["offset"] : end], end < len(chats)
 
     def _melange(self, org: str, verb: str, payload: dict) -> FakeResponse:
         if org not in self.memory:
