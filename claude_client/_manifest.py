@@ -9,11 +9,14 @@ only disambiguates on collision (see `docs.py::_resolve_doc_filenames`).
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from logger import get_logger
+
+from .exceptions import NotFoundError
 
 logger = get_logger(__name__)
 
@@ -24,18 +27,19 @@ MANIFEST_NAME = ".claude-pull-manifest.json"
 class ManifestEntry:
     """
     `updated_at` is the remote change token of what's on disk: a date, or a melange version.
-    `None` if claude.ai sent none, so the item is fetched every time. `""` means something
-    else: the pull has no use for one (docs, files, projects), or an image of that
-    conversation failed to download.
+    `None` gets the item fetched by the next run: claude.ai sent no token, or it's a memory
+    file that failed in a forced pull. `""` means something else: the pull has no use for one
+    (docs, files, projects), or an image of that conversation failed to download.
 
     The last two are only used by conversation pulls, and `None` anywhere else.
 
     `attachments` has the paths (relative to the pulled directory) of the images saved for
     that conversation, `()` if it has none.
 
-    `render_version` is the `render.RENDER_VERSION` its markdown was written with. An entry
-    without one, or with a lower one, was written by an older client that left content out,
-    so the conversation is fetched once more.
+    `render_version` is the `render.RENDER_VERSION` its markdown was written with. Without
+    one, or with a lower one, the conversation is fetched by the next run. Either an older
+    client wrote it and left content out, or it's `None` because the conversation failed in a
+    forced pull, or while it shared its file with another one.
 
     Adding a field here makes older clients read the whole manifest as corrupt (see `load`).
     """
@@ -46,16 +50,45 @@ class ManifestEntry:
     render_version: int | None = None
 
 
+def stays_inside(directory: Path, name: object) -> bool:
+    """
+    True if `name` is a relative path to something inside `directory`.
+
+    A pull writes and deletes what the manifest names, and the manifest is a file anyone can
+    edit. An empty name or "." is the directory itself, so it isn't inside. Neither is what's
+    behind a link to somewhere else. `name` may be such a link itself, since deleting a link
+    doesn't follow it, and `directory` may be reached through one.
+    """
+    if not isinstance(name, str) or "\0" in name:
+        return False
+    path = Path(name)
+    if not path.parts or path.is_absolute() or ".." in path.parts:
+        return False
+    return (directory / path).parent.resolve().is_relative_to(directory.resolve())
+
+
 def load(directory: Path) -> dict[str, ManifestEntry]:
-    """Load the manifest for a pulled directory. Returns {} if absent or corrupt."""
+    """
+    Load the manifest for a pulled directory. Returns {} if absent or corrupt.
+
+    An entry whose file name is unsafe (see `stays_inside`) is left out, and only that one.
+    The keys aren't checked, since memory's start with "/": check one before using it as a path.
+    """
     path = directory / MANIFEST_NAME
     if not path.exists():
         return {}
+    backup = path.with_name(path.name + ".corrupt")
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return {uuid: _entry_from_json(entry) for uuid, entry in raw.items()}
-    except (json.JSONDecodeError, TypeError, KeyError) as exc:
-        backup = path.with_name(path.name + ".corrupt")
+        if not isinstance(raw, dict):
+            raise TypeError(f"expected an object, got {type(raw).__name__}")
+        safe = {
+            uuid: entry
+            for uuid, entry in raw.items()
+            if isinstance(entry, dict) and stays_inside(directory, entry.get("filename"))
+        }
+        entries = {uuid: _entry_from_json(entry) for uuid, entry in safe.items()}
+    except (ValueError, TypeError) as exc:  # invalid UTF-8 and JSON are both a ValueError
         path.replace(backup)
         logger.error(
             "Corrupt pull manifest (%s), backed up to %s and starting fresh (loses"
@@ -64,6 +97,41 @@ def load(directory: Path) -> dict[str, ManifestEntry]:
             backup,
         )
         return {}
+    if len(entries) < len(raw):
+        shutil.copyfile(path, backup)
+        logger.error(
+            "Ignoring %d pull manifest entries without a safe file name, copied to %s: %s",
+            len(raw) - len(entries),
+            backup,
+            ", ".join(repr(uuid) for uuid in raw if uuid not in entries),
+        )
+    return entries
+
+
+def _has_a_backup(directory: Path) -> bool:
+    """
+    True if something was pulled into `directory` before. Only looks: unlike `load`, it
+    leaves a corrupt manifest where it is, and counts it, since something wrote it.
+    """
+    try:
+        return json.loads((directory / MANIFEST_NAME).read_bytes()) != {}
+    except FileNotFoundError:
+        return False
+    except ValueError:
+        return True
+
+
+def check_no_orgs(directory: Path) -> None:
+    """
+    For a pull that found no organization to list, so it knows nothing about what's on the
+    web: raise if `directory` has a backup, which is suspicious, else only warn.
+
+    Either way the pull must end there. Going on would read as "everything was deleted".
+    """
+    problem = "This account has no organization with chats"
+    if _has_a_backup(directory):
+        raise NotFoundError(f"{problem}, but {directory} has a backup. Nothing was changed.")
+    logger.warning("%s: nothing to pull into %s", problem, directory)
 
 
 def _entry_from_json(raw: dict) -> ManifestEntry:

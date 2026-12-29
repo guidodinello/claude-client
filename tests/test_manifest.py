@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from claude_client._manifest import MANIFEST_NAME, ManifestEntry, load, prune_targets, save
 
 
@@ -14,6 +16,50 @@ def test_load_corrupt_manifest_returns_empty_and_backs_up_original(tmp_path):
     assert load(tmp_path) == {}
     assert not manifest_path.exists()  # moved aside, not left in place
     assert (tmp_path / (MANIFEST_NAME + ".corrupt")).read_text() == "not json"
+
+
+@pytest.mark.parametrize("content", [b"\xff\xfe not utf-8", b"[]", b"null", b'"text"', b"3"])
+def test_a_manifest_that_is_no_manifest_is_corrupt(tmp_path, content):
+    (tmp_path / MANIFEST_NAME).write_bytes(content)
+
+    assert load(tmp_path) == {}
+    assert (tmp_path / (MANIFEST_NAME + ".corrupt")).read_bytes() == content
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"filename": name}
+        for name in ("..", "../a.md", "a/../../b.md", "/tmp/a.md", "", ".", "./", "a\0.md", None, 3)
+    ]
+    + [{}, None, "a.md", ["a.md"]],
+)
+def test_only_an_entry_with_an_unsafe_name_is_dropped(tmp_path, entry, caplog):
+    path = tmp_path / MANIFEST_NAME
+    path.write_text(json.dumps({"bad": entry, "good": {"filename": "good.md"}}))
+    before = path.read_bytes()
+
+    assert load(tmp_path) == {"good": ManifestEntry("good.md")}
+
+    assert (tmp_path / (MANIFEST_NAME + ".corrupt")).read_bytes() == before
+    assert path.read_bytes() == before  # a run that stops now has lost nothing
+    assert "bad" in caplog.text
+
+
+@pytest.mark.parametrize("name", ["a.md", "topics/deep/x.md", "..a.md", "a..md", ".hidden", "..."])
+def test_a_name_inside_the_folder_is_kept(tmp_path, name):
+    save(tmp_path, {"one": ManifestEntry(name)})
+
+    assert load(tmp_path) == {"one": ManifestEntry(name)}
+    assert not (tmp_path / (MANIFEST_NAME + ".corrupt")).exists()
+
+
+def test_an_unknown_field_still_makes_the_whole_manifest_corrupt(tmp_path):
+    raw = {"new": {"filename": "a.md", "later": 1}, "old": {"filename": "b.md"}}
+    (tmp_path / MANIFEST_NAME).write_text(json.dumps(raw))
+
+    assert load(tmp_path) == {}
+    assert not (tmp_path / MANIFEST_NAME).exists()
 
 
 def test_save_and_load_round_trip(tmp_path):

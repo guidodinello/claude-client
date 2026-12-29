@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from http import HTTPStatus
 from pathlib import Path
 
@@ -225,4 +226,10 @@ class MemoryResource:
                 report[f"{org_id}{path}"] = "deleted"
                 if path not in entries:
                     to_save.pop(path, None)
+        if force:
+            # They look unchanged to the next plain run, so make it read them again.
+            failed = {item.id for item in report.not_saved}
+            for path in paths:
+                if f"{org_id}{path}" in failed and path in to_save:
+                    to_save[path] = replace(to_save[path], updated_at=None)
         _manifest.save(out, to_save)

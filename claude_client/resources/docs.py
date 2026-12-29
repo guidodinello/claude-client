@@ -192,7 +192,8 @@ class DocsResource:
             ):
                 (out / filename).unlink(missing_ok=True)
                 report[filename] = "deleted"
-                to_save.pop(uuid, None)
+                if uuid not in entries:  # else it was renamed, and has its new entry
+                    to_save.pop(uuid, None)
 
         _manifest.save(out, to_save)
 

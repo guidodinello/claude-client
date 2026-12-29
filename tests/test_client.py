@@ -1359,9 +1359,9 @@ def test_conversations_pull_standalone_multi_org_shares_one_manifest(mock_req, c
         _mock_response([*ORGS_RESPONSE, other_org]),  # chat_capable_org_ids()
         _mock_response([_standalone_conv("conv-a", "Chat A")]),  # org 1: list_standalone
         _mock_response([]),  # org 1: no more
-        _mock_response(_standalone_detail("conv-a", "Chat A")),  # org 1: get()
         _mock_response([_standalone_conv("conv-b", "Chat B")]),  # org 2: list_standalone
         _mock_response([]),  # org 2: no more
+        _mock_response(_standalone_detail("conv-a", "Chat A")),  # org 1: get()
         _mock_response(_standalone_detail("conv-b", "Chat B")),  # org 2: get()
     ]
 
@@ -1385,8 +1385,8 @@ def test_conversations_pull_standalone_multi_org_unpinned_client_does_not_raise(
         _mock_response([*ORGS_RESPONSE, other_org]),
         _mock_response([_standalone_conv("conv-a")]),
         _mock_response([]),  # org 1: no more
-        _mock_response(_standalone_detail("conv-a")),
         _mock_response([]),  # org 2: no standalone chats
+        _mock_response(_standalone_detail("conv-a")),
     ]
 
     results = client.conversations.pull_standalone(tmp_path)

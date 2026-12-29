@@ -246,9 +246,9 @@ remote id and the reason. `projects.pull` and `projects.pull_all` results carry 
 | `rejected` | A memory file with an unsafe path |
 
 An item that wasn't saved keeps its previous local copy, which is never pruned, and is tried
-again on the next run. The exception is a failed `--force` pull of a conversation, memory file
-or project file that hasn't changed on the web: the next plain run reports it `unchanged`
-without fetching it, so repeat the `--force`. Reasons only hold codes and error names, never a
+again on the next run. The exception is a failed `--force` pull of a project's uploaded file that is
+already on disk: the next plain run reports it `unchanged` without fetching it, so repeat the
+`--force`. Reasons only hold codes and error names, never a
 token or any content.
 
 Some errors aren't about one item, so they raise instead: an invalid or expired token, a
@@ -271,11 +271,29 @@ named `project.md`. Its docs, conversations and files are still pulled, and the 
 is kept. In `pull_all` that project gets `ok=False`, with the exception in `error`;
 `projects.pull` returns its result instead of raising, and `project pull` exits 1.
 
+If the account has no organization with chats, `pull_all` and `pull_standalone` write and delete
+nothing. Over a folder that already has a backup that's suspicious, so they raise `NotFoundError`
+(the CLI exits 1). Otherwise they log a warning and return an empty result.
+
+A manifest entry whose file name points outside its folder, also through a link, is ignored, and a
+copy of the manifest is kept as `.claude-pull-manifest.json.corrupt`.
+
 A project can also fail as a whole: if its details, or its docs or conversations listing fails,
 what comes after that in the project isn't pulled. A conversations listing that says there are more
 but doesn't send them counts as failed, so nothing is pruned by mistake. (The standalone listing
 raises if a full page brings nothing new, for the same reason.) In `pull_all` that project
 gets `ok=False` and the others go on; `project pull` and `projects.pull` raise.
+
+### Names on disk
+
+A conversation is saved as `<title>-<first 8 characters of its uuid>.md`, and `pull_all` saves a
+project in a folder named after it, with those 8 characters if another project has that name. Uuids
+start with the time, so two items created within about a minute can share them. Then the full uuid
+is used. An item that already has a short name keeps it.
+
+An older version may have saved several chats in one file. Each is fetched again, into a file with
+its full uuid. The shared file isn't rewritten: `--prune` deletes it if they were all saved, and one
+that failed keeps it. Of several projects in one folder, the first keeps the folder.
 
 ### What a conversation's Markdown holds
 
@@ -305,8 +323,11 @@ The CLI lists them on stderr and still exits 0. They're reported by the run that
 placeholder is the lasting record.
 
 `project export`, `conversations get` and `project migrate` write the same Markdown. They save
-no images, so each one shows as `[Image not downloaded: name]`, and they have no report. An
-unknown *field* inside a part of a known type isn't noticed.
+no images, so each one shows as `[Image not downloaded: name]`, and they don't report what's
+unrendered. `project export` and `project migrate` do name each conversation they couldn't fetch:
+the CLI writes the rest, lists them on stderr and exits 1; in Python they're in the `not_saved` of
+`export_data` and `migrate_project` (`export` only returns the text). An unknown *field* inside a
+part of a known type isn't noticed.
 
 ### A project's uploaded files
 

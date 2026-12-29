@@ -163,9 +163,11 @@ class FakeClaude:
         updated_at: str = "t1",
         files: list[dict] | None = None,
         messages: list[dict] | None = None,
+        org: str = ORG,
     ) -> None:
         """Pass `messages` for anything beyond one human message with `text` and `files`."""
         self.conversations[uuid] = {
+            "org": org,
             "uuid": uuid,
             "name": title,
             "updated_at": updated_at,
@@ -232,7 +234,7 @@ class FakeClaude:
                 page, has_more = self._page(chats, query)
                 return FakeResponse.of({"data": page, "pagination": {"has_more": has_more}})
             case ["chat_conversations"]:
-                chats = list(self.conversations.values()) if org == ORG else []
+                chats = [c for c in self.conversations.values() if c["org"] == org]
                 return FakeResponse.of(self._page(chats, query)[0])
             case ["chat_conversations", uuid]:
                 return FakeResponse.of(self.conversations[uuid])

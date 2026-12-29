@@ -504,10 +504,18 @@ def slugify(s: str, fallback: str = "untitled") -> str:
     return s[:50] or fallback
 
 
-def conversation_filename(conv: ConversationDetailDict | ConversationDict) -> str:
-    """Generate a sanitized filename from conversation name."""
+def conversation_filename(
+    conv: ConversationDetailDict | ConversationDict, *, full_uuid: bool = False
+) -> str:
+    """
+    Generate a sanitized filename from conversation name.
+
+    With the start of its uuid, which is a time: two conversations with one title that were
+    started within about a minute get the same name, unless `full_uuid` is asked for.
+    """
     uuid = conv.get("uuid", "")
-    return f"{slugify(_conversation_title(conv), fallback='conversation')}-{uuid[:8]}.md"
+    suffix = uuid if full_uuid else uuid[:8]
+    return f"{slugify(_conversation_title(conv), fallback='conversation')}-{suffix}.md"
 
 
 def render_project_metadata(export: ProjectExport) -> str:

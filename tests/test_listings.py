@@ -7,11 +7,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from curl_cffi.requests.exceptions import RequestException
 
-from claude_client import AuthError, ClaudeClient
+from claude_client import AuthError, ClaudeClient, NotFoundError, _manifest
 from claude_client.resources.conversations import _STANDALONE_PAGE_LIMIT
 
-from .fake_claude import DEAD_TOKEN, FakeClaude, FakeResponse
+from .fake_claude import DEAD_TOKEN, FakeClaude, FakeResponse, status
 
 P = "p1"
 WORKERS = 5
@@ -121,6 +122,97 @@ def test_a_page_with_nothing_new_that_promises_more_fails_the_listing(
         ("project", P, "malformed")
     ]
     assert sorted(tmp_path.rglob("*")) == before
+
+
+# --------------------------------------------------------- an account with nothing in it
+
+
+def test_a_new_directory_for_an_account_without_projects(server, client, tmp_path):
+    out = tmp_path / "new" / "mirror"
+
+    assert client.projects.pull_all(out) == {}
+    assert _manifest.load(out) == {}
+    assert out.is_dir()
+
+
+def test_a_failed_project_listing_creates_nothing(server, client, tmp_path):
+    server.faults["/projects"] = status(500)
+
+    with pytest.raises(RequestException):
+        client.projects.pull_all(tmp_path / "new")
+
+    assert not (tmp_path / "new").exists()
+
+
+PULLS = {
+    "pull_all": lambda client, out, **kw: client.projects.pull_all(out, **kw),
+    "pull_standalone": lambda client, out, **kw: client.conversations.pull_standalone(out, **kw),
+}
+
+
+@pytest.fixture()
+def account_without_orgs(server):
+    """A client that finds no organization with chats. A new one, since they are cached."""
+
+    def _client() -> ClaudeClient:
+        server.orgs = []
+        return ClaudeClient("sk-ant-sid01-marker-token")
+
+    return _client
+
+
+def _everything(directory: Path) -> dict[str, bytes]:
+    return {str(path): path.read_bytes() for path in directory.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("prune", [False, True])
+@pytest.mark.parametrize("pull", PULLS)
+def test_no_organization_over_a_backup_is_an_error_and_touches_nothing(
+    server, client, tmp_path, account_without_orgs, pull, prune
+):
+    server.add_project(P)
+    _add_chats(server, 2)
+    _add_chats(server, 2, P, "project")
+    PULLS[pull](client, tmp_path)
+    before = _everything(tmp_path)
+
+    with pytest.raises(NotFoundError, match="organization"):
+        PULLS[pull](account_without_orgs(), tmp_path, prune=prune)
+
+    assert _everything(tmp_path) == before
+
+
+@pytest.mark.parametrize("damage", [b"not json", b"\xff\xfe", b"[]"])
+@pytest.mark.parametrize("pull", PULLS)
+def test_no_organization_over_a_damaged_manifest_is_an_error_too(
+    tmp_path, account_without_orgs, pull, damage
+):
+    (tmp_path / _manifest.MANIFEST_NAME).write_bytes(damage)
+
+    with pytest.raises(NotFoundError):
+        PULLS[pull](account_without_orgs(), tmp_path, prune=True)
+
+    assert _everything(tmp_path) == {str(tmp_path / _manifest.MANIFEST_NAME): damage}
+
+
+@pytest.mark.parametrize("pull", PULLS)
+def test_no_organization_without_a_backup_is_only_a_warning(
+    tmp_path, account_without_orgs, caplog, pull
+):
+    result = PULLS[pull](account_without_orgs(), tmp_path / "new", prune=True)
+
+    assert result == {}
+    assert result.not_saved == []
+    assert not (tmp_path / "new").exists()
+    assert "organization" in caplog.text
+
+
+def test_no_organization_over_a_pull_that_found_nothing_is_only_a_warning(
+    client, tmp_path, account_without_orgs
+):
+    client.projects.pull_all(tmp_path)
+
+    assert account_without_orgs().projects.pull_all(tmp_path) == {}
 
 
 # ----------------------------------------------------------- requests after a hard stop

@@ -11,9 +11,17 @@ from unittest.mock import patch
 import pytest
 from curl_cffi.requests.exceptions import RequestException, Timeout
 
-from claude_client import AuthError, ClaudeClient, ProjectPullResult, cli
+from claude_client import (
+    AuthError,
+    ClaudeClient,
+    ProjectPullResult,
+    UploadError,
+    cli,
+    migrate_project,
+)
 from claude_client._files import _TEMP_NAME
 from claude_client._manifest import MANIFEST_NAME
+from claude_client.resources.docs import DocsResource
 
 from .fake_claude import (
     CLOUDFLARE,
@@ -268,6 +276,73 @@ def test_a_failed_conversation_is_not_pruned_and_is_retried(server, client, tmp_
     server.faults.clear()
     client.conversations.pull_standalone(tmp_path)
     assert "second version" in (tmp_path / "renamed-bad-chat.md").read_text()
+
+
+@pytest.mark.parametrize("prune", [False, True])
+def test_a_forced_pull_that_failed_is_tried_again_by_the_next_plain_one(
+    server, client, tmp_path, prune
+):
+    server.add_chat(BAD, "bad", "right")
+    server.add_chat(GOOD, "good")
+    client.conversations.pull_standalone(tmp_path)
+    (tmp_path / BAD_MD).write_text("edited by hand")
+    server.faults[f"/{BAD}?"] = status(500)
+    client.conversations.pull_standalone(tmp_path, force=True, prune=prune)
+    # The backup reads an empty date as an image that failed.
+    assert _manifest(tmp_path)[BAD]["updated_at"] == "t1"
+
+    server.faults.clear()
+    server.requested.clear()
+    result = client.conversations.pull_standalone(tmp_path)
+
+    assert result == {BAD_MD: "updated", GOOD_MD: "unchanged"}
+    assert "right" in (tmp_path / BAD_MD).read_text()
+    assert server.chat_requests() == [BAD]
+
+
+def test_a_forced_pull_that_worked_is_not_repeated(server, client, tmp_path):
+    server.add_chat(BAD, "bad", files=[image("img-1")])
+    server.add_chat(GOOD, "good")
+    server.memory[ORG] = {"/a.md": ("v1", "a")}
+    _pull_standalone(client, tmp_path / "chats")
+    _pull_memory(client, tmp_path / "memory")
+    client.conversations.pull_standalone(tmp_path / "chats", force=True)
+    client.memory.pull(tmp_path / "memory", force=True)
+    server.requested.clear()
+
+    _pull_standalone(client, tmp_path / "chats")
+    _pull_memory(client, tmp_path / "memory")
+
+    assert server.chat_requests() == []
+    assert not [url for url in server.requested if url.endswith("/melange/read")]
+
+
+def test_a_plain_pull_that_failed_does_not_change_the_manifest(server, client, tmp_path):
+    server.add_chat(BAD, "bad")
+    client.conversations.pull_standalone(tmp_path)
+    before = _manifest(tmp_path)
+    server.conversations[BAD]["updated_at"] = "t2"
+    server.faults[f"/{BAD}?"] = status(500)
+
+    client.conversations.pull_standalone(tmp_path)
+
+    assert _manifest(tmp_path) == before
+
+
+def test_a_forced_memory_pull_that_failed_is_tried_again_by_the_next_plain_one(
+    server, client, tmp_path
+):
+    server.memory[ORG] = {"/a.md": ("v1", "right"), "/b.md": ("v1", "b")}
+    client.memory.pull(tmp_path)
+    (tmp_path / ORG / "a.md").write_text("edited by hand")
+    server.faults["/a.md"] = status(500)
+    client.memory.pull(tmp_path, force=True, prune=True)
+
+    server.faults.clear()
+    result = client.memory.pull(tmp_path)
+
+    assert result == {f"{ORG}/a.md": "updated", f"{ORG}/b.md": "unchanged"}
+    assert (tmp_path / ORG / "a.md").read_text() == "right"
 
 
 def test_a_failed_conversation_does_not_look_like_a_failed_image(server, client, tmp_path):
@@ -537,6 +612,22 @@ def test_prune_keeps_both_names_of_a_doc_whose_rename_failed(server, client, tmp
     assert (tmp_path / "new.md").read_text() == "two"
 
 
+def test_prune_still_tracks_a_doc_that_was_renamed(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "old.md", content="text")
+    client.docs.pull(P, tmp_path)
+    server.docs[P][0]["file_name"] = "new.md"
+
+    result = client.docs.pull(P, tmp_path, prune=True)
+
+    assert result == {"new.md": "created", "old.md": "deleted"}
+    assert _manifest(tmp_path) == {"d1": {"filename": "new.md", "updated_at": ""}}
+
+    server.docs[P].clear()
+    assert client.docs.pull(P, tmp_path, prune=True) == {"new.md": "deleted"}
+    assert _manifest(tmp_path) == {}
+
+
 def test_prune_keeps_a_doc_whose_old_and_new_names_are_one_file(server, client, tmp_path):
     """On a case-insensitive filesystem "Notes.md" and "notes.md" are. Here, a hard link."""
     server.add_project(P)
@@ -570,6 +661,153 @@ def test_prune_keeps_a_file_that_a_failed_conversation_would_have(
     assert "deleted" not in result.values()
     assert "good copy" in (tmp_path / "same-aaaaaaaa.md").read_text()
     assert (tmp_path / "other-aaaaaaaa.md").exists() is renamed
+
+
+# ------------------------------------------------- a manifest that points somewhere else
+
+
+@pytest.fixture()
+def outside(tmp_path):
+    """Something next to the mirror (`tmp_path / "mirror"`), which no pull may touch."""
+    kept = tmp_path / "outside"
+    kept.mkdir()
+    (kept / "keep.md").write_text("not ours")
+    return kept
+
+
+def _edit_manifest(directory: Path, change) -> None:
+    entries = _manifest(directory)
+    change(entries)
+    (directory / MANIFEST_NAME).write_text(json.dumps(entries))
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_prune_never_deletes_a_project_folder_outside_the_mirror(
+    server, client, tmp_path, outside, absolute
+):
+    out = tmp_path / "mirror"
+    server.add_project(P)
+    client.projects.pull_all(out)
+    name = str(outside) if absolute else "../outside"
+    _edit_manifest(out, lambda entries: entries.update(gone={"filename": name}))
+
+    result = client.projects.pull_all(out, prune=True)
+
+    assert (outside / "keep.md").read_text() == "not ours"
+    assert result.deleted == []
+    assert list(_manifest(out)) == [P]
+
+
+@pytest.mark.parametrize("name", ["", "."])
+def test_prune_never_deletes_the_whole_mirror(server, client, tmp_path, name):
+    server.add_project(P)
+    client.projects.pull_all(tmp_path)
+    _edit_manifest(tmp_path, lambda entries: entries.update(gone={"filename": name}))
+
+    client.projects.pull_all(tmp_path, prune=True)
+
+    assert (tmp_path / "project" / "project.md").exists()
+
+
+@pytest.mark.parametrize("pull", ["docs", "chats", "memory"])
+def test_prune_never_deletes_a_file_outside_the_mirror(server, client, tmp_path, outside, pull):
+    out = tmp_path / "mirror"
+    server.add_project(P)
+    run, directory = {
+        "docs": (lambda: client.docs.pull(P, out, prune=True), out),
+        "chats": (lambda: client.conversations.pull_standalone(out, prune=True), out),
+        "memory": (lambda: client.memory.pull(out, prune=True), out / ORG),
+    }[pull]
+    run()
+    unsafe = {"filename": str(outside / "keep.md")}
+    _edit_manifest(directory, lambda entries: entries.update(gone=unsafe))
+
+    run()
+
+    assert (outside / "keep.md").exists()
+    assert _manifest(directory) == {}
+
+
+@pytest.mark.parametrize("key", ["../../outside", "ABSOLUTE", "", "."])
+def test_prune_never_deletes_images_by_an_unsafe_id(server, client, tmp_path, outside, key):
+    out = tmp_path / "mirror"
+    server.add_chat(GOOD, "good", files=[image("img-1")])
+    client.conversations.pull_standalone(out)
+    (out / "gone.md").write_text("gone")
+    key = str(outside) if key == "ABSOLUTE" else key
+    _edit_manifest(out, lambda entries: entries.update({key: {"filename": "gone.md"}}))
+
+    result = client.conversations.pull_standalone(out, prune=True)
+
+    assert (outside / "keep.md").exists()
+    assert list((out / "attachments" / GOOD).iterdir())
+    assert result == {GOOD_MD: "unchanged", "gone.md": "deleted"}
+    assert list(_manifest(out)) == [GOOD]
+
+
+@pytest.mark.parametrize("pull", ["projects", "docs", "chats", "memory"])
+def test_prune_never_follows_a_link_out_of_the_mirror(server, client, tmp_path, outside, pull):
+    out = tmp_path / "mirror"
+    server.add_project(P)
+    run, directory = {
+        "projects": (lambda: client.projects.pull_all(out, prune=True), out),
+        "docs": (lambda: client.docs.pull(P, out, prune=True), out),
+        "chats": (lambda: client.conversations.pull_standalone(out, prune=True), out),
+        "memory": (lambda: client.memory.pull(out, prune=True), out / ORG),
+    }[pull]
+    run()
+    (outside / "folder").mkdir()
+    (directory / "link").symlink_to(outside)
+    name = "link/folder" if pull == "projects" else "link/keep.md"
+    _edit_manifest(directory, lambda entries: entries.update(gone={"filename": name}))
+
+    run()
+
+    assert _saved_names(outside) == {"keep.md"}
+    assert (outside / "folder").is_dir()
+    assert "gone" not in _manifest(directory)
+
+
+def test_prune_never_follows_a_linked_images_folder(server, client, tmp_path, outside):
+    out = tmp_path / "mirror"
+    client.conversations.pull_standalone(out)
+    (outside / "folder").mkdir()
+    (out / "attachments").symlink_to(outside)
+    _edit_manifest(out, lambda entries: entries.update(folder={"filename": "gone.md"}))
+
+    client.conversations.pull_standalone(out, prune=True)
+
+    assert (outside / "folder").is_dir()
+
+
+def test_a_mirror_reached_through_a_link_is_still_pruned(server, client, tmp_path):
+    (tmp_path / "real").mkdir()
+    out = tmp_path / "mirror"
+    out.symlink_to(tmp_path / "real")
+    server.memory[ORG] = {"/topics/a.md": ("v1", "a")}
+    server.add_chat(GOOD, "good", files=[image("img-1")])
+    client.memory.pull(out)
+    client.conversations.pull_standalone(out / "chats")
+    server.memory[ORG].clear()
+    server.conversations.clear()
+
+    client.memory.pull(out, prune=True)
+    client.conversations.pull_standalone(out / "chats", prune=True)
+
+    assert not list((tmp_path / "real").rglob("*.md"))
+    assert not list((tmp_path / "real").rglob("*.webp"))
+
+
+def test_a_live_project_with_an_unsafe_name_is_pulled_again(server, client, tmp_path, outside):
+    out = tmp_path / "mirror"
+    server.add_project(P)
+    client.projects.pull_all(out)
+    _edit_manifest(out, lambda entries: entries[P].update(filename="../outside"))
+
+    client.projects.pull_all(out, prune=True)
+
+    assert _manifest(out)[P]["filename"] == "project"
+    assert _saved_names(outside) == {"keep.md"}
 
 
 # -------------------------------------------------------------------------- pull_all
@@ -915,3 +1153,111 @@ def test_cli_export_and_get_write_half_an_emoji_as_its_escape(
 
     assert r"half \ud83d" in (tmp_path / "out.md").read_text("utf-8")
     assert r"half \ud83d" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------- export, migrate
+
+
+def _two_chats_one_broken(server, fault) -> None:
+    server.add_project(P)
+    server.add_chat(BAD, "bad", "lost words", project=P)
+    server.add_chat(GOOD, "good", "kept words", project=P)
+    server.faults[f"/{BAD}?"] = fault
+
+
+CHAT_FAULTS = {
+    "500": (status(500), "http"),
+    "403": (status(403), "forbidden"),
+    "timeout": (Timeout("slow", 28), "network"),
+    "malformed": (MALFORMED, "malformed"),
+}
+
+
+@pytest.mark.parametrize("failure", CHAT_FAULTS)
+def test_export_names_the_chat_it_could_not_fetch(server, client, failure):
+    fault, cause = CHAT_FAULTS[failure]
+    _two_chats_one_broken(server, fault)
+
+    data = client.projects.export_data(P)
+
+    assert _reported(data) == [("conversation", BAD, cause)]
+    assert [chat["uuid"] for chat in data.conversations] == [GOOD]
+    assert "kept words" in client.projects.export(P)
+
+
+def test_cli_export_writes_what_it_has_and_exits_one(server, tmp_path, monkeypatch, capsys):
+    _two_chats_one_broken(server, status(500))
+
+    assert _run_cli(monkeypatch, "project", "export", P, str(tmp_path / "out.md")) == 1
+
+    assert "kept words" in (tmp_path / "out.md").read_text()
+    captured = capsys.readouterr()
+    assert "Exported to" in captured.out
+    assert f"conversation {BAD_MD} [{BAD}]: http (500)" in captured.err
+
+
+@pytest.fixture()
+def uploads(monkeypatch):
+    """What `docs.push_content` was asked to upload, as {name: content}."""
+    pushed: dict[str, str] = {}
+
+    def push_content(_self, _project_id: str, content: str, name: str) -> None:
+        pushed[name] = content
+
+    monkeypatch.setattr(DocsResource, "push_content", push_content)
+    return pushed
+
+
+@pytest.mark.parametrize("failure", CHAT_FAULTS)
+def test_migrate_names_the_chat_it_could_not_fetch(server, client, uploads, failure):
+    fault, cause = CHAT_FAULTS[failure]
+    _two_chats_one_broken(server, fault)
+
+    result = migrate_project(client, P, client, "p2")
+
+    assert _reported(result) == [("conversation", BAD, cause)]
+    assert result == {"docs": 0, "conversations": 1, "memory": 0}
+    assert list(uploads) == ["Conversation - good"]
+
+
+def test_migrate_stops_when_the_destination_refuses_an_upload(server, client, monkeypatch):
+    server.add_project(P)
+    server.add_chat(GOOD, "good", project=P)
+
+    def refuse(*_args) -> None:
+        raise UploadError("refused")
+
+    monkeypatch.setattr(DocsResource, "push_content", refuse)
+
+    with pytest.raises(UploadError):
+        migrate_project(client, P, client, "p2")
+
+
+@pytest.mark.parametrize("failure", RUN_FAILURES)
+def test_an_expired_token_stops_export_and_migrate(server, client, uploads, failure):
+    _two_chats_one_broken(server, RUN_FAILURES[failure])
+
+    with pytest.raises(AuthError):
+        client.projects.export_data(P)
+    with pytest.raises(AuthError):
+        migrate_project(client, P, client, "p2")
+
+
+@pytest.mark.parametrize("something_failed", [False, True])
+def test_cli_migrate_exits_one_only_if_a_chat_is_missing(
+    server, uploads, monkeypatch, capsys, something_failed
+):
+    source, dest = (f"00000000-0000-4000-8000-00000000000{number}" for number in (1, 2))
+    server.add_project(source)
+    server.add_project(dest, "Destination")
+    server.add_chat(BAD, "bad", project=source)
+    if something_failed:
+        server.faults[f"/{BAD}?"] = status(500)
+
+    tokens = ("--source-token", TOKEN, "--dest-token", TOKEN)
+    code = _run_cli(monkeypatch, "project", "migrate", source, dest, *tokens)
+
+    assert code == int(something_failed)
+    captured = capsys.readouterr()
+    assert f"{int(not something_failed)} conversation(s)" in captured.out
+    assert (BAD in captured.err) == something_failed
