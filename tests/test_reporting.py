@@ -663,6 +663,100 @@ def test_prune_keeps_a_file_that_a_failed_conversation_would_have(
     assert (tmp_path / "other-aaaaaaaa.md").exists() is renamed
 
 
+# ------------------------------------------------- a manifest that points somewhere else
+
+
+@pytest.fixture()
+def outside(tmp_path):
+    """Something next to the mirror (`tmp_path / "mirror"`), which no pull may touch."""
+    kept = tmp_path / "outside"
+    kept.mkdir()
+    (kept / "keep.md").write_text("not ours")
+    return kept
+
+
+def _edit_manifest(directory: Path, change) -> None:
+    entries = _manifest(directory)
+    change(entries)
+    (directory / MANIFEST_NAME).write_text(json.dumps(entries))
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_prune_never_deletes_a_project_folder_outside_the_mirror(
+    server, client, tmp_path, outside, absolute
+):
+    out = tmp_path / "mirror"
+    server.add_project(P)
+    client.projects.pull_all(out)
+    name = str(outside) if absolute else "../outside"
+    _edit_manifest(out, lambda entries: entries.update(gone={"filename": name}))
+
+    result = client.projects.pull_all(out, prune=True)
+
+    assert (outside / "keep.md").read_text() == "not ours"
+    assert result.deleted == []
+    assert list(_manifest(out)) == [P]
+
+
+@pytest.mark.parametrize("name", ["", "."])
+def test_prune_never_deletes_the_whole_mirror(server, client, tmp_path, name):
+    server.add_project(P)
+    client.projects.pull_all(tmp_path)
+    _edit_manifest(tmp_path, lambda entries: entries.update(gone={"filename": name}))
+
+    client.projects.pull_all(tmp_path, prune=True)
+
+    assert (tmp_path / "project" / "project.md").exists()
+
+
+@pytest.mark.parametrize("pull", ["docs", "chats", "memory"])
+def test_prune_never_deletes_a_file_outside_the_mirror(server, client, tmp_path, outside, pull):
+    out = tmp_path / "mirror"
+    server.add_project(P)
+    run, directory = {
+        "docs": (lambda: client.docs.pull(P, out, prune=True), out),
+        "chats": (lambda: client.conversations.pull_standalone(out, prune=True), out),
+        "memory": (lambda: client.memory.pull(out, prune=True), out / ORG),
+    }[pull]
+    run()
+    unsafe = {"filename": str(outside / "keep.md")}
+    _edit_manifest(directory, lambda entries: entries.update(gone=unsafe))
+
+    run()
+
+    assert (outside / "keep.md").exists()
+    assert _manifest(directory) == {}
+
+
+@pytest.mark.parametrize("key", ["../../outside", "ABSOLUTE", "", "."])
+def test_prune_never_deletes_images_by_an_unsafe_id(server, client, tmp_path, outside, key):
+    out = tmp_path / "mirror"
+    server.add_chat(GOOD, "good", files=[image("img-1")])
+    client.conversations.pull_standalone(out)
+    (out / "gone.md").write_text("gone")
+    key = str(outside) if key == "ABSOLUTE" else key
+    _edit_manifest(out, lambda entries: entries.update({key: {"filename": "gone.md"}}))
+
+    result = client.conversations.pull_standalone(out, prune=True)
+
+    assert (outside / "keep.md").exists()
+    assert list((out / "attachments" / GOOD).iterdir())
+    assert result == {GOOD_MD: "unchanged", "gone.md": "deleted"}
+    assert list(_manifest(out)) == [GOOD]
+
+
+def test_a_live_project_with_an_unsafe_name_is_pulled_again(server, client, tmp_path, outside):
+    out = tmp_path / "mirror"
+    server.add_project(P)
+    client.projects.pull_all(out)
+    _edit_manifest(out, lambda entries: entries[P].update(filename="../outside"))
+
+    client.projects.pull_all(out, prune=True)
+
+    assert _manifest(out)[P]["filename"] == "project"
+    assert _saved_names(outside) == {"keep.md"}
+
+
 # -------------------------------------------------------------------------- pull_all
 
 

@@ -9,6 +9,7 @@ only disambiguates on collision (see `docs.py::_resolve_doc_filenames`).
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -48,16 +49,41 @@ class ManifestEntry:
     render_version: int | None = None
 
 
+def stays_inside(name: object) -> bool:
+    """
+    True if `name` is a relative path to something inside the directory it's joined to.
+
+    A pull writes and deletes what the manifest names, and the manifest is a file anyone can
+    edit. An empty name or "." is the directory itself, so it isn't inside.
+    """
+    if not isinstance(name, str) or "\0" in name:
+        return False
+    path = Path(name)
+    return bool(path.parts) and not path.is_absolute() and ".." not in path.parts
+
+
 def load(directory: Path) -> dict[str, ManifestEntry]:
-    """Load the manifest for a pulled directory. Returns {} if absent or corrupt."""
+    """
+    Load the manifest for a pulled directory. Returns {} if absent or corrupt.
+
+    An entry whose file name is unsafe (see `stays_inside`) is left out, and only that one.
+    The keys aren't checked, since memory's start with "/": check one before using it as a path.
+    """
     path = directory / MANIFEST_NAME
     if not path.exists():
         return {}
+    backup = path.with_name(path.name + ".corrupt")
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return {uuid: _entry_from_json(entry) for uuid, entry in raw.items()}
-    except (json.JSONDecodeError, TypeError, KeyError) as exc:
-        backup = path.with_name(path.name + ".corrupt")
+        if not isinstance(raw, dict):
+            raise TypeError(f"expected an object, got {type(raw).__name__}")
+        safe = {
+            uuid: entry
+            for uuid, entry in raw.items()
+            if isinstance(entry, dict) and stays_inside(entry.get("filename"))
+        }
+        entries = {uuid: _entry_from_json(entry) for uuid, entry in safe.items()}
+    except (ValueError, TypeError) as exc:  # invalid UTF-8 and JSON are both a ValueError
         path.replace(backup)
         logger.error(
             "Corrupt pull manifest (%s), backed up to %s and starting fresh (loses"
@@ -66,6 +92,15 @@ def load(directory: Path) -> dict[str, ManifestEntry]:
             backup,
         )
         return {}
+    if len(entries) < len(raw):
+        shutil.copyfile(path, backup)
+        logger.error(
+            "Ignoring %d pull manifest entries without a safe file name, copied to %s: %s",
+            len(raw) - len(entries),
+            backup,
+            ", ".join(repr(uuid) for uuid in raw if uuid not in entries),
+        )
+    return entries
 
 
 def _has_a_backup(directory: Path) -> bool:
