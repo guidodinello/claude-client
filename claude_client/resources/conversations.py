@@ -434,7 +434,14 @@ class ConversationsResource:
         """
         to_save = {**previous, **entries}
         if prune:
-            listed = {conv["uuid"]: conversation_filename(conv) for conv in conv_metas}
+            # One saved under its full uuid has its own file, so it doesn't need the short name
+            # kept for it: that's the file of its twin, which may be the one that's gone.
+            listed = {
+                uuid: conversation_filename(conv)
+                for conv in conv_metas
+                if (uuid := conv["uuid"]) not in entries
+                or entries[uuid].filename != conversation_filename(conv, full_uuid=True)
+            }
             for uuid, filename in _manifest.prune_targets(previous, entries, listed):
                 (out / filename).unlink(missing_ok=True)
                 report[filename] = "deleted"

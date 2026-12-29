@@ -101,6 +101,29 @@ def test_a_chat_keeps_its_full_name_when_its_twin_is_gone(server, client, tmp_pa
     assert _names(tmp_path) == {TWO: FULL[TWO]}
 
 
+@pytest.mark.parametrize("twin_fails", [False, True])
+def test_a_chat_with_the_short_name_is_pruned_though_its_twin_stays(
+    server, client, tmp_path, twin_fails
+):
+    _add_twins(server, ONE)
+    client.conversations.pull_standalone(tmp_path)
+    _add_twins(server, TWO)
+    client.conversations.pull_standalone(tmp_path)
+    del server.conversations[ONE]
+    if twin_fails:
+        server.conversations[TWO]["updated_at"] = "t2"
+        server.faults[f"/{TWO}?"] = status(500)
+
+    result = client.conversations.pull_standalone(tmp_path, prune=True)
+
+    assert result == {
+        FULL[TWO]: "not_saved" if twin_fails else "unchanged",
+        SHORT: "deleted",
+    }
+    assert _names(tmp_path) == {TWO: FULL[TWO]}
+    _assert_each_has_its_own(tmp_path, TWO)
+
+
 def test_a_chat_renamed_to_the_title_of_its_twin(server, client, tmp_path):
     _add_twins(server, ONE)
     _add_twins(server, TWO, title="other")
