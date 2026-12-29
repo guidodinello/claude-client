@@ -8,6 +8,7 @@ from pathlib import Path
 
 from logger import init_logging
 
+from ._outcome import SAVED_STATUSES, NotSaved, printable
 from .client import ClaudeClient
 from .exceptions import AuthError, NotFoundError, UploadError
 from .migrate import migrate_project
@@ -48,9 +49,27 @@ def _parse_project_id(value: str) -> str:
     return match.group(1)
 
 
-def _print_pull_results(results: dict[str, str], label: str) -> None:
+def _print_pull_results(results: dict[str, str], label: str = "") -> None:
+    prefix = f"{label}/" if label else ""
     for name, status in results.items():
-        print(f"  [{label}/{status}] {name}")
+        print(printable(f"  [{prefix}{status}] {name}"))
+
+
+def _count_saved(results: dict[str, str], suffix: str = "") -> int:
+    """How many results are on disk and up to date, among the names ending in `suffix`."""
+    return sum(
+        status in SAVED_STATUSES and name.endswith(suffix) for name, status in results.items()
+    )
+
+
+def _exit_if_not_saved(not_saved: list[NotSaved]) -> None:
+    """End a pull command: list what it couldn't save, if anything, and exit 1."""
+    if not not_saved:
+        return
+    print(f"{len(not_saved)} item(s) not saved:", file=sys.stderr)
+    for item in not_saved:
+        print(f"  {item}", file=sys.stderr)
+    sys.exit(1)
 
 
 # ------------------------------------------------------------------- project
@@ -95,6 +114,7 @@ def _project_pull(args: argparse.Namespace) -> None:
     _print_pull_results(result.docs, "docs")
     _print_pull_results(result.conversations, "conversations")
     print(f"Pulled to {result.path}/")
+    _exit_if_not_saved(result.not_saved)
 
 
 def _project_migrate(args: argparse.Namespace) -> None:
@@ -179,9 +199,9 @@ def _docs_rm(args: argparse.Namespace) -> None:
 def _docs_pull(args: argparse.Namespace) -> None:
     client = _client(args, args.project_id)
     results = client.docs.pull(args.project_id, args.local_dir, force=args.force, prune=args.prune)
-    for name, status in results.items():
-        print(f"  [{status}] {name}")
-    print(f"Pulled {len(results)} file(s).")
+    _print_pull_results(results)
+    print(f"Pulled {_count_saved(results)} file(s).")
+    _exit_if_not_saved(results.not_saved)
 
 
 # --------------------------------------------------------------------- account
@@ -190,13 +210,11 @@ def _docs_pull(args: argparse.Namespace) -> None:
 def _account_pull(args: argparse.Namespace) -> None:
     client = _client(args)
     results = client.projects.pull_all(args.output_dir, force=args.force, prune=args.prune)
-    for name, result in results.items():
-        if result:
-            print(f"  [ok] {name}")
-        else:
-            print(f"  [FAILED] {name}: {result.error}")
-    succeeded = sum(result.ok for result in results.values())
-    print(f"Pulled {succeeded}/{len(results)} project(s) to {args.output_dir}/")
+    for project in results.projects:
+        print(printable(f"  [{'ok' if project.ok else 'FAILED'}] {project.name}"))
+    succeeded = sum(project.ok for project in results.projects)
+    print(f"Pulled {succeeded}/{len(results.projects)} project(s) to {args.output_dir}/")
+    _exit_if_not_saved(results.not_saved)
 
 
 def _account_pull_conversations(args: argparse.Namespace) -> None:
@@ -206,15 +224,16 @@ def _account_pull_conversations(args: argparse.Namespace) -> None:
     )
     _print_pull_results(results, "conversations")
     # results also carries attachment paths (attachments/...); count only conversations
-    conversations = sum(name.endswith(".md") for name in results)
-    print(f"Pulled {conversations} conversation(s) to {args.output_dir}/")
+    print(f"Pulled {_count_saved(results, '.md')} conversation(s) to {args.output_dir}/")
+    _exit_if_not_saved(results.not_saved)
 
 
 def _account_pull_memory(args: argparse.Namespace) -> None:
     client = _client(args)
     results = client.memory.pull(args.output_dir, force=args.force, prune=args.prune)
     _print_pull_results(results, "memory")
-    print(f"Pulled {len(results)} memory file(s) to {args.output_dir}/")
+    print(f"Pulled {_count_saved(results)} memory file(s) to {args.output_dir}/")
+    _exit_if_not_saved(results.not_saved)
 
 
 # --------------------------------------------------------------- conversations
@@ -242,9 +261,9 @@ def _conversations_pull(args: argparse.Namespace) -> None:
     results = client.conversations.pull(
         args.project_id, args.local_dir, force=args.force, prune=args.prune
     )
-    for name, status in results.items():
-        print(f"  [{status}] {name}")
-    print(f"Pulled {len(results)} file(s).")
+    _print_pull_results(results)
+    print(f"Pulled {_count_saved(results)} file(s).")
+    _exit_if_not_saved(results.not_saved)
 
 
 # ---------------------------------------------------------------- arg parsing

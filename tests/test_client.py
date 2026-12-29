@@ -818,7 +818,8 @@ def test_docs_pull_missing_content_key_leaves_existing_local_file_untouched(
     mock_req, client, tmp_path
 ):
     """If content is missing but a prior successful pull already wrote the file, the
-    existing local copy must be left alone rather than deleted or blanked."""
+    existing local copy must be left alone rather than deleted or blanked — and the
+    doc still reported, since that copy may be out of date."""
     (tmp_path / "notes.md").write_text("hello world")
     no_content_doc = {"uuid": DOC_UUID, "file_name": "notes.md"}
     mock_req.get.side_effect = [
@@ -828,7 +829,7 @@ def test_docs_pull_missing_content_key_leaves_existing_local_file_untouched(
 
     results = client.docs.pull(PROJECT_ID, tmp_path)
 
-    assert "notes.md" not in results  # not reported as missing — the file is right there
+    assert results == {"notes.md": "content_missing"}
     assert (tmp_path / "notes.md").read_text() == "hello world"
 
 
@@ -1246,7 +1247,7 @@ def test_conversations_pull_partial_failure_does_not_abort_others(mock_req, clie
     for u in uuids:
         filename = f"chat-{u}-{u[:8]}.md"
         if u == failing:
-            assert filename not in results
+            assert results[filename] == "not_saved"
             assert not (tmp_path / filename).exists()
         else:
             assert results[filename] == "created"

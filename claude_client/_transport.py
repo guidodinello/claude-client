@@ -12,7 +12,7 @@ from http import HTTPStatus
 from curl_cffi import requests
 from logger import get_logger
 
-from .exceptions import AmbiguousOrgError, AuthError, CloudflareChallengeError
+from .exceptions import AmbiguousOrgError, AuthError, CloudflareChallengeError, ForbiddenError
 from .models import OrgDict
 
 logger = get_logger(__name__)
@@ -146,10 +146,27 @@ class Transport:
             "Cookie": self._cookie,
         }
 
-    def get(self, url: str) -> requests.Response:
-        resp = requests.get(
+    def _send_get(self, url: str) -> requests.Response:
+        return requests.get(
             url, headers=self._headers(), impersonate=_IMPERSONATE, timeout=_DEFAULT_TIMEOUT
         )
+
+    def get(self, url: str) -> requests.Response:
+        resp = self._send_get(url)
+        self._check_auth(resp)
+        resp.raise_for_status()
+        return resp
+
+    def download(self, url: str) -> requests.Response:
+        """
+        Like `get`, for a file instead of an API call.
+
+        A file's 403 needn't carry the JSON body an API error has, so here a 403 with no
+        sign of Cloudflare is a refusal of that file, not an unrecognized block.
+        """
+        resp = self._send_get(url)
+        if resp.status_code == HTTPStatus.FORBIDDEN and not _is_cloudflare_challenge(resp):
+            raise ForbiddenError(_FORBIDDEN_ERROR_MSG)
         self._check_auth(resp)
         resp.raise_for_status()
         return resp
@@ -196,7 +213,7 @@ class Transport:
             if _is_cloudflare_challenge(resp):
                 raise CloudflareChallengeError(_CLOUDFLARE_ERROR_MSG)
             if _is_app_layer_json(resp):
-                raise AuthError(_FORBIDDEN_ERROR_MSG)
+                raise ForbiddenError(_FORBIDDEN_ERROR_MSG)
             raise CloudflareChallengeError(_UNKNOWN_BLOCK_ERROR_MSG)
         # A real 503/429 from claude.ai's own app layer falls through untouched;
         # raise_for_status() reports it as the HTTP error it actually is.

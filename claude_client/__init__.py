@@ -1,13 +1,16 @@
+from ._outcome import FailureCause, ItemKind, NotSaved, PullReport
 from .client import ClaudeClient
 from .exceptions import (
     AmbiguousOrgError,
     AuthError,
     CloudflareChallengeError,
+    ForbiddenError,
     NotFoundError,
     UploadError,
 )
 from .migrate import migrate_project
 from .models import (
+    AccountPullResult,
     ChatMessageDict,
     ConversationDetailDict,
     ConversationDict,
@@ -29,21 +32,27 @@ __all__ = [
     "AmbiguousOrgError",
     "AuthError",
     "CloudflareChallengeError",
+    "ForbiddenError",
     "NotFoundError",
     "UploadError",
     "migrate_project",
+    "AccountPullResult",
     "ChatMessageDict",
     "ConversationDetailDict",
     "ConversationDict",
     "DocDict",
+    "FailureCause",
+    "ItemKind",
     "MelangeEntryDict",
     "MelangeFileDict",
     "MemoryDict",
     "MessageContentDict",
+    "NotSaved",
     "Page",
     "ProjectDict",
     "ProjectExport",
     "ProjectPullResult",
     "ProjectSyncResult",
+    "PullReport",
     "is_archived",
 ]

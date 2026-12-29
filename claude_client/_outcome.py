@@ -1,0 +1,165 @@
+"""What happened to each item of a pull, and the one rule for what stops a run.
+
+Every pull fills a `PullReport`. `stops_run` is the only place that decides whether an
+error costs one item or the whole run; nothing else catches errors by type for that.
+"""
+
+from __future__ import annotations
+
+import errno
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from enum import StrEnum
+from http import HTTPStatus
+
+from curl_cffi.requests.exceptions import RequestException
+from logger import get_logger
+
+from .exceptions import AuthError, ForbiddenError
+
+logger = get_logger(__name__)
+
+NOT_SAVED = "not_saved"
+SAVED_STATUSES = frozenset({"created", "updated", "unchanged"})
+
+# The disk itself is unusable, so every later item would fail the same way.
+_UNUSABLE_DISK = frozenset(
+    {errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO, errno.EMFILE, errno.ENFILE}
+)
+
+
+class ItemKind(StrEnum):
+    PROJECT = "project"
+    DOC = "doc"
+    CONVERSATION = "conversation"
+    IMAGE = "image"
+    MEMORY = "memory"
+
+
+class FailureCause(StrEnum):
+    FORBIDDEN = "forbidden"
+    HTTP = "http"
+    NETWORK = "network"
+    MALFORMED = "malformed"
+    LOCAL_FILE = "local_file"
+    CONTENT_MISSING = "content_missing"
+    UNSAFE_PATH = "unsafe_path"
+    LISTING_GONE = "listing_gone"
+
+
+def stops_run(exc: Exception) -> bool:
+    """
+    True if `exc` must stop the whole run; False if it only costs the item at hand.
+
+    An expired token, a Cloudflare block, an unusable disk and running out of memory
+    stop the run. Anything else, including an error nobody foresaw, is about one item.
+    """
+    if isinstance(exc, ForbiddenError):
+        return False
+    # RequestException is an OSError too, so it must be ruled out before reading errno.
+    if isinstance(exc, OSError) and not isinstance(exc, RequestException):
+        return exc.errno in _UNUSABLE_DISK
+    return isinstance(exc, (AuthError, MemoryError))
+
+
+def _describe(exc: Exception) -> tuple[FailureCause, str]:
+    """
+    The cause and a short detail for a failed item.
+
+    Built only from codes and class names. `str(exc)` can quote a URL, a header or the
+    content being processed, so it never goes in here.
+    """
+    name = type(exc).__name__
+    if isinstance(exc, ForbiddenError):
+        return FailureCause.FORBIDDEN, str(HTTPStatus.FORBIDDEN.value)
+    if isinstance(exc, RequestException):
+        status = getattr(exc.response, "status_code", None)
+        if isinstance(status, int) and status >= HTTPStatus.BAD_REQUEST:
+            return FailureCause.HTTP, str(int(status))
+        return FailureCause.NETWORK, f"{name}, curl {int(exc.code)}" if exc.code else name
+    if isinstance(exc, OSError):
+        return FailureCause.LOCAL_FILE, errno.errorcode.get(exc.errno or 0, name)
+    return FailureCause.MALFORMED, name
+
+
+def printable(text: str) -> str:
+    """`text` with anything UTF-8 can't encode escaped, so printing or logging can't fail."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+@dataclass(frozen=True, slots=True)
+class NotSaved:
+    """
+    One item a pull was asked for and could not save.
+
+    `id` is the remote uuid (or `{org_id}{path}` for memory), `name` the key it has in
+    the pull's results. The exception itself isn't kept: some hold the full text.
+    """
+
+    kind: ItemKind
+    id: str
+    name: str
+    cause: FailureCause
+    detail: str = ""
+
+    @classmethod
+    def from_error(cls, kind: ItemKind, id: str, name: str, exc: Exception) -> NotSaved:
+        return cls(kind, id, name, *_describe(exc))
+
+    @property
+    def reason(self) -> str:
+        """Short and safe to log: never carries a token, a cookie or any content."""
+        cause = self.cause.replace("_", " ")
+        return f"{cause} ({self.detail})" if self.detail else cause
+
+    def __str__(self) -> str:
+        """One printable line: the kind, the name, the id if it adds anything, the reason."""
+        item = self.name if self.id == self.name else f"{self.name} [{self.id}]"
+        return printable(f"{self.kind} {item}: {self.reason}")
+
+
+class PullReport(dict[str, str]):
+    """
+    What a pull did: `{name: status}`, plus `not_saved` for what it couldn't save.
+
+    `not_saved` is the complete list, by remote id. Two items can share a name, and then
+    the dict only shows the last one.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.not_saved: list[NotSaved] = []
+
+    def fail(self, item: NotSaved, *, status: str = NOT_SAVED) -> None:
+        logger.warning("Could not save %s", item)
+        self[item.name] = status
+        self.not_saved.append(item)
+
+    @contextmanager
+    def item(
+        self, kind: ItemKind, id: str, name: str, *, status: str = NOT_SAVED
+    ) -> Iterator[None]:
+        """
+        Run the block for one item. An error in it is reported and swallowed, unless it
+        stops the run. Record success as the block's last step, so a failure can't leave it.
+        """
+        try:
+            yield
+        except Exception as exc:
+            if stops_run(exc):
+                raise
+            self.fail(NotSaved.from_error(kind, id, name, exc), status=status)
+
+
+def listed_id(entry: Mapping, key: str = "uuid") -> str:
+    """
+    The id of an entry in a remote listing.
+
+    An entry without one makes the listing itself unusable: the item can't be named, and
+    pruning around it could delete its file.
+    """
+    value = entry.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"claude.ai listed an entry without a {key}")
+    return value

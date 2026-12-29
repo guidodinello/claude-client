@@ -2,6 +2,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
+from ._outcome import ItemKind, NotSaved, PullReport
+
 
 class OrgDict(TypedDict):
     uuid: str
@@ -201,21 +203,65 @@ class ProjectSyncResult:
     """Result of syncing a project's docs and conversations to a local directory."""
 
     path: Path
-    docs: dict[str, str]
-    conversations: dict[str, str]
+    docs: PullReport
+    conversations: PullReport
+
+    @property
+    def not_saved(self) -> list[NotSaved]:
+        """Every doc, conversation and image that couldn't be saved."""
+        return [*self.docs.not_saved, *self.conversations.not_saved]
 
 
 @dataclass(frozen=True, slots=True)
 class ProjectPullResult:
     """Outcome of one project's pull inside `ProjectsResource.pull_all`.
 
-    Truthy when the pull succeeded, so callers that treat the mapping's values as
-    booleans keep working; `error` carries the exception so callers can make their own
-    retry/backoff decision per project instead of the library absorbing it.
+    `ok` means the project's pull ran to the end, not that everything in it was saved:
+    check `not_saved` for that. Truthy when `ok`, so callers that treat the mapping's
+    values as booleans keep working; `error` carries the exception so callers can make
+    their own retry/backoff decision per project instead of the library absorbing it.
+
+    `docs` and `conversations` hold whatever was done, even if the pull failed later.
     """
 
     ok: bool
-    error: Exception | None = None
+    # Out of the repr: some exceptions (UnicodeEncodeError) carry the whole text there.
+    error: Exception | None = field(default=None, repr=False)
+    uuid: str = ""
+    name: str = ""
+    org_id: str = ""
+    path: Path | None = None
+    docs: PullReport = field(default_factory=PullReport)
+    conversations: PullReport = field(default_factory=PullReport)
 
     def __bool__(self) -> bool:
         return self.ok
+
+    @property
+    def not_saved(self) -> list[NotSaved]:
+        """The project itself if its pull failed, then each item in it that wasn't saved."""
+        failed = (
+            []
+            if self.error is None
+            else [NotSaved.from_error(ItemKind.PROJECT, self.uuid, self.name, self.error)]
+        )
+        return [*failed, *self.docs.not_saved, *self.conversations.not_saved]
+
+
+class AccountPullResult(dict[str, ProjectPullResult]):
+    """
+    What `ProjectsResource.pull_all` did: `{project name: result}`, plus `projects`.
+
+    Projects can share a name, and then the dict only shows the last one. `projects` has
+    one result per listed project, so use it to see them all.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.projects: list[ProjectPullResult] = []
+        self.deleted: list[str] = []  # directories pruned because the project is gone
+
+    @property
+    def not_saved(self) -> list[NotSaved]:
+        """Everything that couldn't be saved, across every project."""
+        return [item for project in self.projects for item in project.not_saved]

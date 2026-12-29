@@ -6,17 +6,14 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from curl_cffi import requests
-from logger import get_logger
 from rich.progress import Progress
 
 from .. import _manifest
+from .._files import save_text
+from .._outcome import ItemKind, NotSaved, PullReport, listed_id, stops_run
 from .._transport import BASE_URL, Transport
-from ..exceptions import AuthError
 from ..models import ChatFileDict, ConversationDetailDict, ConversationDict, Page
 from ..render import conversation_filename, conversation_to_markdown, message_images, slugify
-
-logger = get_logger(__name__)
 
 _PAGE_LIMIT = 30
 _STANDALONE_PAGE_LIMIT = 200  # this endpoint tolerates far larger pages than conversations_v2
@@ -55,6 +52,15 @@ def _existing_attachment(out: Path, stem: str) -> str | None:
     return f"{Path(stem).parent.as_posix()}/{match.name}" if match else None
 
 
+def _listed_filename(conv_meta: ConversationDict) -> str:
+    """The name to report a listed conversation under when it was never saved before."""
+    title = conv_meta.get("name")
+    # A null title only gets a stand-in here, to have something to call the failure.
+    return conversation_filename(
+        {**conv_meta, "name": title if isinstance(title, str) else "Untitled"}
+    )
+
+
 @dataclass(slots=True)
 class _FetchedConversation:
     """A conversation plus the outcome of backing up its images (see `_fetch`)."""
@@ -62,7 +68,7 @@ class _FetchedConversation:
     conv: ConversationDetailDict
     saved: dict[str, str] = field(default_factory=dict)  # file_uuid -> relpath on disk
     downloaded: list[str] = field(default_factory=list)  # relpaths written this run
-    failed: dict[str, Exception] = field(default_factory=dict)  # stem -> error
+    failed: list[NotSaved] = field(default_factory=list)  # images, named by their stem
 
 
 class ConversationsResource:
@@ -125,7 +131,7 @@ class ConversationsResource:
         exists" reliably means "fully downloaded" for the incremental check.
         """
         # `message_images` only yields images that have a preview_url.
-        resp = self._t.get(_CLAUDE_ORIGIN + image.get("preview_url", ""))
+        resp = self._t.download(_CLAUDE_ORIGIN + image.get("preview_url", ""))
         content_type = resp.headers.get("content-type", "").split(";")[0].strip()
         relpath = stem + (mimetypes.guess_extension(content_type) or _UNKNOWN_IMAGE_SUFFIX)
         dest = out / relpath
@@ -140,8 +146,8 @@ class ConversationsResource:
         `get()` a conversation, then save each of its images not already on disk.
 
         Runs in a pool worker. A failed image download is recorded in `failed` rather
-        than raised, so one bad image never costs the whole conversation; only the
-        conversation fetch itself raising propagates.
+        than raised, so one bad image never costs the whole conversation; only a failure
+        of the conversation itself, or one that stops the run, propagates.
         """
         fetched = _FetchedConversation(self.get(conversation_id))
         for msg in fetched.conv.get("chat_messages", []):
@@ -149,18 +155,19 @@ class ConversationsResource:
                 file_uuid = image["file_uuid"]
                 if file_uuid in fetched.saved:
                     continue
-                stem = _attachment_stem(conversation_id, image)
-                existing = _existing_attachment(out, stem)
-                if existing:
-                    fetched.saved[file_uuid] = existing
-                    continue
+                stem = f"{ATTACHMENTS_DIR}/{conversation_id}/{file_uuid}"
                 try:
+                    stem = _attachment_stem(conversation_id, image)
+                    existing = _existing_attachment(out, stem)
+                    if existing:
+                        fetched.saved[file_uuid] = existing
+                        continue
                     relpath = self._download_attachment(image, out, stem)
-                # AuthError too: the transport raises it for any 403, and a 403 here is a
-                # per-file refusal — `self.get()` just succeeded with the same token. A
-                # genuinely expired token still aborts on the next conversation fetch.
-                except (requests.exceptions.RequestException, AuthError) as exc:
-                    fetched.failed[stem] = exc
+                except Exception as exc:
+                    if stops_run(exc):
+                        raise
+                    failure = NotSaved.from_error(ItemKind.IMAGE, file_uuid, stem, exc)
+                    fetched.failed.append(failure)
                     continue
                 fetched.saved[file_uuid] = relpath
                 fetched.downloaded.append(relpath)
@@ -174,15 +181,15 @@ class ConversationsResource:
         force: bool,
         progress: Progress,
         label: str,
-    ) -> tuple[
-        dict[str, str], dict[str, _manifest.ManifestEntry], dict[str, _manifest.ManifestEntry]
-    ]:
+        report: PullReport,
+    ) -> tuple[dict[str, _manifest.ManifestEntry], dict[str, _manifest.ManifestEntry]]:
         """
         Fetch/render/skip each conversation in `conv_metas` into `out`.
 
         Shared by `pull` (project-scoped) and `pull_standalone` (account-wide) — the
         incremental-skip and manifest-entry logic is identical either way, only the
-        source of `conv_metas` differs. Returns (results, entries, previous): `entries`
+        source of `conv_metas` differs. Fills the caller's `report`, so what was done is
+        known even if this raises. Returns (entries, previous): `entries`
         holds only uuids confirmed present this run (see the inline comment below for
         why that's kept separate from what eventually gets saved), and `previous` is
         returned so callers can compute `to_save` and prune targets themselves.
@@ -196,30 +203,33 @@ class ConversationsResource:
         fetched concurrently via a bounded thread pool — `self.get()` opens a fresh
         HTTP session per call (curl_cffi, not a shared `Session`), so this is safe
         without locking. Futures are drained in submission order (not `as_completed`)
-        so that filename-collision tie-breaking and the reported `results`/`entries`
+        so that filename-collision tie-breaking and the resulting `report`/`entries`
         stay identical to a purely sequential run. Each worker also saves its
         conversation's images (`_fetch`) — safe without locking because every image
         path is under that conversation's own uuid directory. Everything else (the
-        markdown files, `results`/`entries`) is written here, in the calling thread,
+        markdown files, `report`/`entries`) is written here, in the calling thread,
         while futures are drained.
 
         A conversation is only skipped when its recorded images are all still on disk
         and it was scanned for images at all (`attachments is not None` — entries
         written before image backup existed are re-fetched once). One whose image
         download failed is recorded with an empty `updated_at`, so the next run
-        re-fetches it and retries the image instead of skipping it as unchanged.
+        re-fetches it and retries the image instead of skipping it as unchanged. A
+        conversation that fails itself keeps its previous entry, or gets none: it must
+        not look like one that is only missing an image.
         """
         previous = _manifest.load(out)
-        results: dict[str, str] = {}
         # uuids confirmed present this run — see docs.py::pull for why this is kept
         # separate from what gets saved (stale, remote-absent entries must survive a
         # non-prune run so a later --prune can still find them).
         entries: dict[str, _manifest.ManifestEntry] = {}
 
-        to_fetch: list[tuple[str, str]] = []  # (uuid, remote_updated_at)
+        to_fetch: list[tuple[str, ConversationDict]] = []
         for conv_meta in conv_metas:
-            uuid = conv_meta["uuid"]
+            uuid = listed_id(conv_meta)
             prior = previous.get(uuid)
+            if prior is not None:  # until it's saved below, so a failed one is never pruned
+                entries[uuid] = prior
             remote_updated_at = conv_meta.get("updated_at", "")
             if (
                 not force
@@ -231,62 +241,42 @@ class ConversationsResource:
                 and prior.attachments is not None
                 and all((out / relpath).exists() for relpath in prior.attachments)
             ):
-                results[prior.filename] = "unchanged"
-                entries[uuid] = prior
+                report[prior.filename] = "unchanged"
                 continue
-            to_fetch.append((uuid, remote_updated_at))
+            to_fetch.append((uuid, conv_meta))
 
         if not to_fetch:
-            return results, entries, previous
+            return entries, previous
 
         task_id = progress.add_task(label, total=len(to_fetch))
         with ThreadPoolExecutor(max_workers=_MAX_CONVERSATION_FETCH_WORKERS) as pool:
             futures = [pool.submit(self._fetch, uuid, out) for uuid, _ in to_fetch]
-            for (uuid, remote_updated_at), future in zip(to_fetch, futures, strict=True):
+            for (uuid, conv_meta), future in zip(to_fetch, futures, strict=True):
                 prior = previous.get(uuid)
-                try:
+                known_as = prior.filename if prior else _listed_filename(conv_meta)
+                with report.item(ItemKind.CONVERSATION, uuid, known_as):
                     fetched = future.result()
-                except requests.exceptions.RequestException as exc:
-                    logger.warning("Failed to fetch conversation %s, skipping: %s", uuid, exc)
-                    if prior is not None:
-                        entries[uuid] = prior
-                    progress.advance(task_id)
-                    continue
+                    for relpath in fetched.downloaded:
+                        report[relpath] = "created"
+                    for failure in fetched.failed:
+                        report.fail(failure, status="failed")
 
-                for relpath in fetched.downloaded:
-                    results[relpath] = "created"
-                for stem, exc in fetched.failed.items():
-                    logger.warning(
-                        "Failed to download attachment %s of conversation %s, skipping: %s",
-                        stem,
-                        uuid,
-                        exc,
+                    filename = conversation_filename(fetched.conv)
+                    content = conversation_to_markdown(fetched.conv, fetched.saved)
+                    report[filename] = save_text(out / filename, content, force=force)
+                    entries[uuid] = _manifest.ManifestEntry(
+                        filename=filename,
+                        updated_at="" if fetched.failed else conv_meta.get("updated_at", ""),
+                        attachments=tuple(sorted(fetched.saved.values())),
                     )
-                    results[stem] = "failed"
-
-                conv = fetched.conv
-                content = conversation_to_markdown(conv, fetched.saved)
-                filename = conversation_filename(conv)
-                dest = out / filename
-                existed = dest.exists()
-                if not force and existed and dest.read_text(encoding="utf-8") == content:
-                    results[filename] = "unchanged"
-                else:
-                    dest.write_text(content, encoding="utf-8")
-                    results[filename] = "updated" if existed else "created"
-                entries[uuid] = _manifest.ManifestEntry(
-                    filename=filename,
-                    updated_at="" if fetched.failed else remote_updated_at,
-                    attachments=tuple(sorted(fetched.saved.values())),
-                )
                 progress.advance(task_id)
 
-        return results, entries, previous
+        return entries, previous
 
     @staticmethod
     def _save_manifest(
         out: Path,
-        results: dict[str, str],
+        report: PullReport,
         entries: dict[str, _manifest.ManifestEntry],
         previous: dict[str, _manifest.ManifestEntry],
         *,
@@ -306,14 +296,14 @@ class ConversationsResource:
         if prune:
             for uuid, filename in _manifest.prune_targets(previous, entries):
                 (out / filename).unlink(missing_ok=True)
-                results[filename] = "deleted"
+                report[filename] = "deleted"
                 if uuid in entries:
                     continue
                 to_save.pop(uuid, None)
                 attachments_dir = out / ATTACHMENTS_DIR / uuid
                 if attachments_dir.exists():
                     shutil.rmtree(attachments_dir)
-                    results[f"{ATTACHMENTS_DIR}/{uuid}"] = "deleted"
+                    report[f"{ATTACHMENTS_DIR}/{uuid}"] = "deleted"
         _manifest.save(out, to_save)
 
     def _pull_into(
@@ -325,18 +315,18 @@ class ConversationsResource:
         prune: bool,
         progress: Progress,
         label: str,
-    ) -> dict[str, str]:
-        """Worker for `pull` — fetches into an already-open, caller-owned `progress`."""
+        report: PullReport,
+    ) -> None:
+        """Worker for `pull` — fills the caller's `report`, in the caller's open `progress`."""
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
 
         conv_metas = self.list(project_id)
-        results, entries, previous = self._pull_conversations(
-            conv_metas, out, force=force, progress=progress, label=label
+        entries, previous = self._pull_conversations(
+            conv_metas, out, force=force, progress=progress, label=label, report=report
         )
 
-        self._save_manifest(out, results, entries, previous, prune=prune)
-        return results
+        self._save_manifest(out, report, entries, previous, prune=prune)
 
     def pull(
         self,
@@ -345,7 +335,7 @@ class ConversationsResource:
         *,
         force: bool = False,
         prune: bool = False,
-    ) -> dict[str, str]:
+    ) -> PullReport:
         """
         Pull conversations from the web project into a local directory as markdown files.
 
@@ -364,17 +354,22 @@ class ConversationsResource:
         Pass prune=True to delete local files (and attachments) for conversations removed
         on the web (reported "deleted"); default is off so ad-hoc pulls never delete
         anything. Returns a dict mapping each filename to "created", "updated",
-        "unchanged", "deleted", or (attachments only) "failed".
+        "unchanged", "deleted", "not_saved" (the conversation couldn't be fetched,
+        rendered or written; any previous local copy is kept), or (attachments only)
+        "failed". Its `not_saved` list has the reason for the last two.
         """
+        report = PullReport()
         with Progress() as progress:
-            return self._pull_into(
+            self._pull_into(
                 project_id,
                 output_dir,
                 force=force,
                 prune=prune,
                 progress=progress,
                 label="Pulling conversations…",
+                report=report,
             )
+        return report
 
     def list_standalone(self) -> list[ConversationDict]:
         """
@@ -406,7 +401,7 @@ class ConversationsResource:
 
     def pull_standalone(
         self, out_dir: str | Path, *, force: bool = False, prune: bool = False
-    ) -> dict[str, str]:
+    ) -> PullReport:
         """
         Pull every standalone (non-project) conversation across every chat-capable org on
         this account into one flat directory.
@@ -423,10 +418,10 @@ class ConversationsResource:
         org (not `self`, which may be unscoped on a multi-org account) — `get()` needs a
         pinned org to resolve the right one, same as it would if called directly. Each
         call reloads the same on-disk manifest (harmless: nothing is saved until the very
-        last one), and their `results`/`entries` are merged before the final save.
+        last one), and their `entries` are merged before the final save.
 
-        A per-conversation fetch failure is handled exactly like `pull()` — logged and
-        skipped, never aborting the run. But unlike `pull_all`'s per-project isolation, a
+        A failed conversation is handled exactly like in `pull()` — reported in the
+        result, never aborting the run. But unlike `pull_all`'s per-project isolation, a
         `list_standalone()` failure (the listing call itself, not a single conversation)
         in any one org fails this call entirely rather than skipping that org —
         deliberately simpler, matching how `self.list()` is allowed to propagate elsewhere
@@ -435,21 +430,21 @@ class ConversationsResource:
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
 
-        results: dict[str, str] = {}
+        report = PullReport()
         entries: dict[str, _manifest.ManifestEntry] = {}
         previous: dict[str, _manifest.ManifestEntry] = {}
         with Progress() as progress:
             for org_id in self._t.chat_capable_org_ids():
                 scoped = type(self)(self._t.scoped(org_id))
-                org_results, org_entries, previous = scoped._pull_conversations(
+                org_entries, previous = scoped._pull_conversations(
                     scoped.list_standalone(),
                     out,
                     force=force,
                     progress=progress,
                     label=f"Pulling standalone conversations — org {org_id}",
+                    report=report,
                 )
-                results.update(org_results)
                 entries.update(org_entries)
 
-        self._save_manifest(out, results, entries, previous, prune=prune)
-        return results
+        self._save_manifest(out, report, entries, previous, prune=prune)
+        return report

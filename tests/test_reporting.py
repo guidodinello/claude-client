@@ -1,0 +1,520 @@
+"""Every pull reports what it could not save, and one bad item never stops the rest."""
+
+import errno
+import json
+import logging
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from curl_cffi.requests.exceptions import RequestException, Timeout
+
+from claude_client import AuthError, ClaudeClient, ProjectPullResult, cli
+from claude_client._manifest import MANIFEST_NAME
+
+from .fake_claude import CLOUDFLARE, MALFORMED, ORG, FakeClaude, FakeResponse, image, status
+
+TOKEN = "sk-ant-sid01-marker-token"
+SECRET = "marker message text"
+HALF_EMOJI = "\ud83d"
+BAD, GOOD = "bad-chat", "good-chat"
+BAD_MD, GOOD_MD = "bad-bad-chat.md", "good-good-cha.md"
+P = "p1"
+
+
+@pytest.fixture()
+def server():
+    with FakeClaude().serve() as fake:
+        yield fake
+
+
+@pytest.fixture()
+def client(server):
+    return ClaudeClient(TOKEN)
+
+
+def _reported(result) -> list[tuple[str, str, str]]:
+    return [(str(n.kind), n.id, str(n.cause)) for n in result.not_saved]
+
+
+def _manifest(directory: Path) -> dict:
+    return json.loads((directory / MANIFEST_NAME).read_text())
+
+
+def _disk_full(*_args, **_kwargs):
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+# ------------------------------------------------- one table of failures, every pull
+
+# What goes wrong with the one bad conversation -> the cause it is reported with.
+ITEM_FAILURES = {
+    "timeout": (lambda s: s.faults.update({f"/{BAD}?": Timeout("slow", 28)}), "network"),
+    "500": (lambda s: s.faults.update({f"/{BAD}?": status(500)}), "http"),
+    "429": (lambda s: s.faults.update({f"/{BAD}?": status(429)}), "http"),
+    "403": (lambda s: s.faults.update({f"/{BAD}?": status(403)}), "forbidden"),
+    "malformed json": (lambda s: s.faults.update({f"/{BAD}?": MALFORMED}), "malformed"),
+    "null title": (lambda s: s.conversations[BAD].update(name=None), "malformed"),
+    "null content": (
+        lambda s: s.conversations[BAD]["chat_messages"][0].update(content=None),
+        "malformed",
+    ),
+    "half an emoji": (
+        lambda s: s.conversations[BAD]["chat_messages"][0]["content"][0].update(text=HALF_EMOJI),
+        "malformed",
+    ),
+}
+RUN_FAILURES = {"401": status(401), "cloudflare": CLOUDFLARE}
+
+
+def _pull_project_chats(client, out):
+    return client.conversations.pull(P, out)
+
+
+def _pull_standalone(client, out):
+    return client.conversations.pull_standalone(out)
+
+
+def _pull_everything(client, out):
+    return client.projects.pull_all(out)
+
+
+PULLS = [
+    pytest.param(_pull_project_chats, P, id="conversations.pull"),
+    pytest.param(_pull_standalone, None, id="pull_standalone"),
+    pytest.param(_pull_everything, P, id="pull_all"),
+]
+
+
+@pytest.mark.parametrize(("pull", "project"), PULLS)
+@pytest.mark.parametrize("failure", ITEM_FAILURES)
+def test_a_bad_conversation_is_reported_and_the_rest_is_saved(
+    server, client, tmp_path, pull, project, failure
+):
+    break_it, cause = ITEM_FAILURES[failure]
+    server.add_project(P)
+    server.add_chat(BAD, "bad", project=project)
+    server.add_chat(GOOD, "good", project=project)
+    break_it(server)
+
+    result = pull(client, tmp_path)
+
+    assert _reported(result) == [("conversation", BAD, cause)]
+    assert list(tmp_path.rglob(GOOD_MD))
+    assert not list(tmp_path.rglob("*bad-chat*"))
+
+
+@pytest.mark.parametrize(("pull", "project"), PULLS)
+@pytest.mark.parametrize("failure", RUN_FAILURES)
+def test_an_expired_token_or_a_cloudflare_block_stops_the_run(
+    server, client, tmp_path, pull, project, failure
+):
+    server.add_project(P)
+    server.add_chat(BAD, "bad", project=project)
+    server.faults[f"/{BAD}?"] = RUN_FAILURES[failure]
+
+    with pytest.raises(AuthError):
+        pull(client, tmp_path)
+
+
+@pytest.mark.parametrize(("pull", "project"), PULLS)
+def test_a_full_disk_stops_the_run(server, client, tmp_path, pull, project):
+    server.add_project(P)
+    server.add_chat(BAD, "bad", project=project)
+
+    with (
+        patch.object(Path, "write_text", _disk_full),
+        patch.object(Path, "write_bytes", _disk_full),
+        pytest.raises(OSError, match="No space left"),
+    ):
+        pull(client, tmp_path)
+
+
+# --------------------------------------------------------------------- conversations
+
+
+def test_a_failed_conversation_has_a_status_under_its_file_name(server, client, tmp_path):
+    server.add_chat(BAD, "bad")
+    server.faults[f"/{BAD}?"] = status(500)
+
+    result = client.conversations.pull_standalone(tmp_path)
+
+    assert result == {BAD_MD: "not_saved"}
+    assert result.not_saved[0].name == BAD_MD
+
+
+def test_an_untitled_failed_conversation_still_gets_a_name(server, client, tmp_path):
+    server.add_chat(BAD, None)
+
+    assert client.conversations.pull_standalone(tmp_path) == {"untitled-bad-chat.md": "not_saved"}
+
+
+def test_half_an_emoji_does_not_empty_the_good_copy(server, client, tmp_path):
+    server.add_chat(BAD, "bad", "first version")
+    client.conversations.pull_standalone(tmp_path)
+    before = (tmp_path / BAD_MD).read_bytes()
+    server.add_chat(BAD, "bad", HALF_EMOJI, updated_at="t2")
+
+    client.conversations.pull_standalone(tmp_path)
+
+    assert (tmp_path / BAD_MD).read_bytes() == before
+
+
+def test_a_local_file_cut_mid_character_is_rewritten(server, client, tmp_path):
+    server.add_chat(BAD, "bad", "año")
+    client.conversations.pull_standalone(tmp_path)
+    good = (tmp_path / BAD_MD).read_bytes()
+    (tmp_path / BAD_MD).write_bytes(good[: good.index("ñ".encode()) + 1])
+    server.conversations[BAD]["updated_at"] = "t2"
+
+    result = client.conversations.pull_standalone(tmp_path)
+
+    assert result == {BAD_MD: "updated"}
+    assert (tmp_path / BAD_MD).read_bytes() == good
+
+
+def test_a_failed_conversation_is_not_pruned_and_is_retried(server, client, tmp_path):
+    server.add_chat(BAD, "bad", "first version")
+    client.conversations.pull_standalone(tmp_path)
+    server.add_chat(BAD, "renamed", "second version", updated_at="t2")
+    server.faults[f"/{BAD}?"] = status(500)
+
+    result = client.conversations.pull_standalone(tmp_path, prune=True)
+
+    assert result == {BAD_MD: "not_saved"}  # the name it has on disk
+    assert "first version" in (tmp_path / BAD_MD).read_text()
+
+    server.faults.clear()
+    client.conversations.pull_standalone(tmp_path)
+    assert "second version" in (tmp_path / "renamed-bad-chat.md").read_text()
+
+
+def test_a_failed_conversation_does_not_look_like_a_failed_image(server, client, tmp_path):
+    """The backup reads a "failed" status, or a manifest entry with a blank `updated_at`,
+    as a failed image, and exits 1 for it."""
+    server.add_project(P)
+    server.add_chat(BAD, "bad", project=P)
+    server.faults[f"/{BAD}?"] = status(500)
+
+    result = client.projects.pull_all(tmp_path)
+
+    assert result["Project"].ok is True
+    assert result["Project"].error is None
+    assert "failed" not in result["Project"].conversations.values()
+    assert _manifest(tmp_path / "project" / "conversations") == {}
+
+
+NO_JSON_403 = FakeResponse("<html>denied</html>", 403)
+
+
+@pytest.mark.parametrize(
+    ("fault", "cause"),
+    [
+        (Timeout("slow", 28), "network"),
+        (status(403), "forbidden"),
+        (NO_JSON_403, "forbidden"),
+        (status(500), "http"),
+    ],
+)
+def test_a_failed_image_is_reported_by_its_own_id(server, client, tmp_path, fault, cause):
+    server.add_chat(BAD, "bad", files=[image("img-1"), image("img-2")])
+    server.faults["img-1"] = fault
+
+    result = client.conversations.pull_standalone(tmp_path)
+
+    assert _reported(result) == [("image", "img-1", cause)]
+    assert result[f"attachments/{BAD}/img-1-shot"] == "failed"
+    assert result[f"attachments/{BAD}/img-2-shot.webp"] == "created"
+    assert result[BAD_MD] == "created"
+    assert _manifest(tmp_path)[BAD]["updated_at"] == ""
+
+
+@pytest.mark.parametrize("failure", RUN_FAILURES)
+def test_an_image_can_stop_the_run_too(server, client, tmp_path, failure):
+    server.add_chat(BAD, "bad", files=[image("img-1")])
+    server.faults["img-1"] = RUN_FAILURES[failure]
+
+    with pytest.raises(AuthError):
+        client.conversations.pull_standalone(tmp_path)
+
+
+def test_standalone_reports_failures_from_every_org(server, client, tmp_path):
+    server.orgs = ["org-0", ORG]
+    server.add_chat(BAD, "bad")
+    server.faults[f"/{BAD}?"] = status(500)
+
+    assert _reported(client.conversations.pull_standalone(tmp_path)) == [
+        ("conversation", BAD, "http")
+    ]
+
+
+def test_an_entry_without_an_id_fails_the_listing_and_prunes_nothing(server, client, tmp_path):
+    server.add_chat(BAD, "bad")
+    client.conversations.pull_standalone(tmp_path)
+    server.conversations[BAD]["uuid"] = None
+
+    with pytest.raises(ValueError, match="uuid"):
+        client.conversations.pull_standalone(tmp_path, prune=True)
+
+    assert (tmp_path / BAD_MD).exists()
+
+
+# ------------------------------------------------------------------------------ docs
+
+
+@pytest.mark.parametrize("missing", [{}, {"content": None}])
+@pytest.mark.parametrize("has_local_copy", [True, False])
+def test_a_doc_without_content_is_always_reported(
+    server, client, tmp_path, missing, has_local_copy
+):
+    server.add_project(P)
+    if has_local_copy:
+        server.add_doc(P, "d1", "notes.md", content="old")
+        client.docs.pull(P, tmp_path)
+        server.docs[P].clear()
+    server.add_doc(P, "d1", "notes.md", **missing)
+
+    result = client.docs.pull(P, tmp_path, prune=True)
+
+    assert result == {"notes.md": "content_missing"}
+    assert _reported(result) == [("doc", "d1", "content_missing")]
+    assert (tmp_path / "notes.md").exists() is has_local_copy
+
+
+def test_a_doc_name_the_disk_refuses_fails_only_that_doc(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "x" * 300, content="a")
+    server.add_doc(P, "d2", "ok.md", content="b")
+
+    result = client.docs.pull(P, tmp_path)
+
+    assert _reported(result) == [("doc", "d1", "local_file")]
+    assert "ENAMETOOLONG" in result.not_saved[0].reason
+    assert result["ok.md"] == "created"
+
+
+def test_an_unreadable_local_doc_fails_only_that_doc(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "notes.md", content="a")
+    server.add_doc(P, "d2", "ok.md", content="b")
+    (tmp_path / "notes.md").mkdir()
+
+    result = client.docs.pull(P, tmp_path)
+
+    assert result == {"notes.md": "not_saved", "ok.md": "created"}
+    assert _reported(result) == [("doc", "d1", "local_file")]
+
+
+def test_a_local_doc_cut_mid_character_is_rewritten(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "notes.md", content="ñ")
+    (tmp_path / "notes.md").write_bytes("ñ".encode()[:1])
+
+    assert client.docs.pull(P, tmp_path) == {"notes.md": "updated"}
+    assert (tmp_path / "notes.md").read_text() == "ñ"
+
+
+# -------------------------------------------------------------------------- pull_all
+
+
+@pytest.mark.parametrize("failing", ["p1", "p2"])
+def test_projects_with_the_same_name_do_not_hide_each_other(server, client, tmp_path, failing):
+    server.add_project("p1", "Twin")
+    server.add_project("p2", "Twin")
+    server.faults[f"/projects/{failing}/docs"] = status(500)
+
+    result = client.projects.pull_all(tmp_path)
+
+    assert [(p.uuid, p.name, p.org_id, p.ok) for p in result.projects] == [
+        ("p1", "Twin", ORG, failing != "p1"),
+        ("p2", "Twin", ORG, failing != "p2"),
+    ]
+    assert _reported(result) == [("project", failing, "http")]
+
+
+@pytest.mark.parametrize(
+    ("fault", "cause"),
+    [(status(403), "forbidden"), (MALFORMED, "malformed"), (Timeout("slow", 28), "network")],
+)
+def test_a_failed_project_does_not_stop_the_others(server, client, tmp_path, fault, cause):
+    server.add_project("p1", "First")
+    server.add_project("p2", "Second")
+    server.faults["/projects/p1/docs"] = fault
+
+    result = client.projects.pull_all(tmp_path)
+
+    assert not result["First"]
+    assert result["First"].error is not None
+    assert result["Second"]
+    assert _reported(result) == [("project", "p1", cause)]
+
+
+def test_docs_already_reported_survive_a_failed_conversation_listing(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "ok.md", content="a")
+    server.add_doc(P, "d2", "gone.md")
+    server.faults["conversations_v2"] = status(500)
+
+    [project] = client.projects.pull_all(tmp_path).projects
+
+    assert project.docs == {"ok.md": "created", "gone.md": "content_missing"}
+    assert _reported(project) == [("project", P, "http"), ("doc", "d2", "content_missing")]
+
+
+@pytest.mark.parametrize("name", [None, "", "notes [/x]", f"half {HALF_EMOJI}"])
+def test_an_odd_project_name_does_not_stop_the_account(server, client, tmp_path, name):
+    server.add_project("p1", name)
+    server.add_project("p2", "Second")
+
+    result = client.projects.pull_all(tmp_path)
+
+    assert (tmp_path / "second" / "project.md").exists()
+    assert list(result) == ["p1" if name is None else name, "Second"]
+
+
+def test_half_an_emoji_in_the_description_keeps_the_good_project_file(server, client, tmp_path):
+    server.add_project(P)
+    client.projects.pull_all(tmp_path)
+    before = (tmp_path / "project" / "project.md").read_bytes()
+    server.projects[P]["description"] = HALF_EMOJI
+
+    result = client.projects.pull_all(tmp_path)
+
+    assert _reported(result) == [("project", P, "malformed")]
+    assert (tmp_path / "project" / "project.md").read_bytes() == before
+
+
+def test_pull_all_says_which_projects_it_deleted(server, client, tmp_path):
+    server.add_project("p1", "First")
+    server.add_project("p2", "Second")
+    assert client.projects.pull_all(tmp_path, prune=True).deleted == []
+    del server.projects["p1"]
+
+    assert client.projects.pull_all(tmp_path, prune=True).deleted == ["first"]
+
+
+def test_projects_pull_reports_docs_and_conversations(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "gone.md")
+    server.add_chat(BAD, "bad", project=P)
+    server.faults[f"/{BAD}?"] = status(500)
+
+    assert _reported(client.projects.pull(P, tmp_path)) == [
+        ("doc", "d1", "content_missing"),
+        ("conversation", BAD, "http"),
+    ]
+
+
+def test_a_result_built_by_hand_keeps_working():
+    assert ProjectPullResult(ok=True)
+    assert not ProjectPullResult(ok=False, error=RequestException("boom"))
+
+
+# --------------------------------------------------------------------------- privacy
+
+
+def test_reasons_never_carry_the_token_or_conversation_text(
+    server, client, tmp_path, caplog, capsys
+):
+    caplog.set_level(logging.DEBUG)
+    leaky = f"{SECRET} sessionKey={TOKEN}"
+    server.add_project(P)
+    server.add_chat("chat-a", "a", f"{leaky} {HALF_EMOJI}", project=P)
+    server.add_chat("chat-b", "b", project=P)
+    server.faults["/chat-b?"] = RequestException(leaky)
+    server.add_chat("chat-c", "c", project=P)
+    server.faults["/chat-c?"] = FakeResponse(f'{{"{leaky}', 200)
+    server.add_project("p2", "Second")
+    server.projects["p2"]["description"] = f"{leaky} {HALF_EMOJI}"
+
+    result = client.projects.pull_all(tmp_path)
+
+    assert len(result.not_saved) == 4
+    captured = capsys.readouterr()
+    seen = [n.reason for n in result.not_saved]
+    seen += [repr(result.not_saved), repr(result), repr(result.projects), caplog.text]
+    seen += [captured.out, captured.err]
+    for text in seen:
+        assert SECRET not in text
+        assert TOKEN not in text
+
+
+# ------------------------------------------------------------------------------- cli
+
+COMMANDS = [
+    ["project", "pull", f"{P}"],
+    ["docs", "pull", f"{P}"],
+    ["conversations", "pull", f"{P}"],
+    ["account", "pull"],
+    ["account", "pull-conversations"],
+    ["account", "pull-memory"],
+]
+
+
+def _run_cli(monkeypatch, *argv: str) -> int:
+    monkeypatch.setattr(sys, "argv", ["claude-client", "--token", TOKEN, *argv])
+    monkeypatch.setattr(cli, "init_logging", lambda: None)
+    try:
+        cli.main()
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 1
+    return 0
+
+
+def _one_of_each(server) -> None:
+    server.add_project(P)
+    server.add_doc(P, "good-doc", "good.md", content="a")
+    server.add_doc(P, "bad-doc", "bad.md", content="a")
+    server.add_chat("bad-pchat", "bad", project=P)
+    server.add_chat("bad-schat", "bad")
+    server.memory[ORG] = {"/bad.md": ("v1", "a")}
+
+
+@pytest.mark.parametrize("command", COMMANDS, ids=" ".join)
+def test_cli_exits_zero_when_everything_was_saved(server, tmp_path, monkeypatch, command):
+    _one_of_each(server)
+
+    assert _run_cli(monkeypatch, *command, str(tmp_path)) == 0
+
+
+@pytest.mark.parametrize("command", COMMANDS, ids=" ".join)
+def test_cli_exits_one_and_names_what_was_not_saved(server, tmp_path, monkeypatch, capsys, command):
+    _one_of_each(server)
+    server.docs[P][1]["content"] = None
+    server.faults |= {
+        "/bad-pchat?": status(500),
+        "/bad-schat?": status(500),
+        "/bad.md": status(500),
+    }
+
+    assert _run_cli(monkeypatch, *command, str(tmp_path)) == 1
+
+    err = capsys.readouterr().err
+    assert "bad" in err
+    assert "http" in err or "content missing" in err
+
+
+def test_cli_lists_both_projects_that_share_a_name(server, tmp_path, monkeypatch, capsys):
+    server.add_project("p1", "Twin")
+    server.add_project("p2", "Twin")
+    server.faults["/projects/p1/docs"] = status(500)
+
+    assert _run_cli(monkeypatch, "account", "pull", str(tmp_path)) == 1
+
+    captured = capsys.readouterr()
+    assert "[ok] Twin" in captured.out
+    assert "[FAILED] Twin" in captured.out
+    assert "Pulled 1/2 project(s)" in captured.out
+    assert "p1" in captured.err
+
+
+def test_cli_prints_a_name_that_is_not_valid_text(server, tmp_path, monkeypatch, capsys):
+    server.add_project(P)
+    server.add_doc(P, "d1", f"half {HALF_EMOJI}", content="a")
+
+    assert _run_cli(monkeypatch, "docs", "pull", P, str(tmp_path)) == 1
+
+    captured = capsys.readouterr()
+    assert "Pulled 0 file(s)" in captured.out
+    assert r"half \ud83d" in captured.err

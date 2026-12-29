@@ -2,6 +2,14 @@ class AuthError(Exception):
     """Raised when the session token is invalid or expired."""
 
 
+class ForbiddenError(AuthError):
+    """Raised when claude.ai itself answers 403 Forbidden.
+
+    Subclasses AuthError because a 403 can also mean a bad token. The distinct type lets
+    a pull treat it as a refusal of one item, where a 401 stops the run.
+    """
+
+
 class CloudflareChallengeError(AuthError):
     """Raised when Cloudflare blocks the request before it reaches claude.ai.
 
