@@ -60,6 +60,21 @@ class UnrenderedPart(StrEnum):
     MESSAGE = "message"
 
 
+class MessageGap(StrEnum):
+    """What a message is reported for: the `type` of an `Unrendered` about a message."""
+
+    ORPHAN = "orphan"
+    MALFORMED = "malformed"
+    WITHOUT_CONTENT = "without_content"
+
+
+_MESSAGE_GAP_REASONS = {
+    MessageGap.ORPHAN: "with a missing parent, shown at the end",
+    MessageGap.MALFORMED: "with a missing parent and malformed content, not fully shown",
+    MessageGap.WITHOUT_CONTENT: "that came without content",
+}
+
+
 def stops_run(exc: Exception) -> bool:
     """
     True if `exc` must stop the whole run; False if it only costs the item at hand.
@@ -76,9 +91,13 @@ def stops_run(exc: Exception) -> bool:
 
 
 def is_refused_for_good(exc: Exception) -> bool:
-    """True if asking again won't help: claude.ai says the item is forbidden or gone."""
+    """
+    True if asking again won't help: claude.ai says the item is forbidden or gone.
+
+    A 403 that isn't recognisably claude.ai's own may be a passing block, so it's not.
+    """
     if isinstance(exc, ForbiddenError):
-        return True
+        return exc.by_claude
     return isinstance(exc, RequestException) and getattr(exc.response, "status_code", None) in (
         HTTPStatus.NOT_FOUND,
         HTTPStatus.GONE,
@@ -150,7 +169,7 @@ class Unrendered:
     these stands for every part of the same kind and type: `count` says how many.
 
     `name` is the conversation's key in the pull's results. `type` is what claude.ai calls
-    the part, or "unknown" if that isn't a plain name.
+    the part, or "unknown" if that isn't a plain name. For a message it's a `MessageGap`.
     """
 
     conversation_id: str
@@ -164,27 +183,34 @@ class Unrendered:
         """Short and safe to log: never carries any content."""
         match self.part:
             case UnrenderedPart.MESSAGE:
-                return f"{self.count} message(s) with a missing parent, shown at the end"
+                return f"{self.count} message(s) {_MESSAGE_GAP_REASONS[MessageGap(self.type)]}"
             case UnrenderedPart.IMAGE:
-                return f"{self.count} image(s) claude.ai has no preview of"
+                return f"{self.count} image(s) that could not be downloaded from claude.ai"
         return f'{self.count} {self.part}(s) of type "{self.type}" not shown'
 
     def __str__(self) -> str:
         return printable(f"{self.name} [{self.conversation_id}]: {self.reason}")
 
 
+def log_frames(what: object, exc: Exception) -> None:
+    """
+    Log at debug where an error that goes no further happened: frames only, because the
+    message can hold content (see `_describe`).
+    """
+    frames = "".join(traceback.format_tb(exc.__traceback__))
+    logger.debug("Where it failed: %s\n%s", what, frames)
+
+
 def item_failure(kind: ItemKind, id: str, name: str, exc: Exception) -> NotSaved:
     """
     Turn an error into one item's failure, or raise it again if it stops the run.
 
-    Since the error goes no further, its stack is logged at debug: frames only, because
-    the message can hold content (see `_describe`).
+    Since the error goes no further, its frames are logged (see `log_frames`).
     """
     if stops_run(exc):
         raise exc
     failure = NotSaved.from_error(kind, id, name, exc)
-    frames = "".join(traceback.format_tb(exc.__traceback__))
-    logger.debug("Where it failed: %s\n%s", failure, frames)
+    log_frames(failure, exc)
     return failure
 
 

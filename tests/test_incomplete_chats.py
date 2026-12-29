@@ -16,6 +16,7 @@ from .fake_claude import (
     IMAGE_BYTES,
     ORG,
     FakeClaude,
+    FakeResponse,
     image,
     message,
     status,
@@ -217,7 +218,22 @@ def test_a_tool_image_that_cannot_be_had_is_marked_and_not_retried(server, clien
     assert len(_previews(server)) == requests
 
 
-@pytest.mark.parametrize("fault", [Timeout("slow", 28), status(500), status(429)], ids=str)
+# Not claude.ai's own answer, so it says nothing about the image.
+PROXY_BLOCK = FakeResponse("<html>Blocked by policy</html>", 403, {"content-type": "text/html"})
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        Timeout("slow", 28),
+        status(500),
+        status(429),
+        PROXY_BLOCK,
+        FakeResponse("", 403),
+        FakeResponse("[]", 403, {"content-type": "application/json"}),
+    ],
+    ids=["timeout", "500", "429", "proxy 403", "empty 403", "odd json 403"],
+)
 def test_a_tool_image_that_may_work_later_is_retried(server, client, tmp_path, fault):
     server.add_chat(CHAT, messages=_with_blocks(_result(_tool_image())))
     server.faults["/files/img-1"] = fault
@@ -277,6 +293,27 @@ def test_an_image_shown_twice_is_asked_for_and_reported_once(server, client, tmp
     assert _unrendered(result) == [(CHAT, "image", "image", 1)]
 
 
+def test_a_tool_image_with_text_is_saved_too(server, client, tmp_path):
+    server.add_chat(CHAT, messages=_with_blocks(_result(_tool_image(text="a caption"))))
+
+    client.conversations.pull_standalone(tmp_path)
+
+    relpath = f"attachments/{CHAT}/img-1-image.webp"
+    assert (tmp_path / relpath).read_bytes() == IMAGE_BYTES
+    assert f"![image]({relpath})\na caption" in (tmp_path / CHAT_MD).read_text()
+
+
+@pytest.mark.parametrize("why", ["refused", "no preview"])
+def test_the_report_of_an_image_is_true_whatever_the_reason(server, client, tmp_path, why):
+    item = _tool_image() if why == "refused" else _tool_image(preview_url=None)
+    server.add_chat(CHAT, messages=_with_blocks(_result(item)))
+    server.faults["/files/img-1"] = status(404)
+
+    (item,) = client.conversations.pull_standalone(tmp_path).unrendered
+
+    assert item.reason == "1 image(s) that could not be downloaded from claude.ai"
+
+
 def test_a_link_in_a_tool_result_is_never_requested(server, client, tmp_path):
     item = {"type": "knowledge", "title": "Doc", "url": "https://claude.ai/api/secret"}
     server.add_chat(CHAT, messages=_with_blocks(_result(item)))
@@ -314,6 +351,35 @@ def test_an_odd_chat_is_saved_and_reported_apart(server, client, tmp_path, caplo
     assert len(warnings) == len(ODD_CHAT)
     assert all(CHAT_MD in line and CHAT in line for line in warnings)
     assert "secret" not in "".join(warnings)
+
+
+def test_a_broken_orphan_says_where_it_broke_and_is_not_reported_as_shown(
+    server, client, tmp_path, caplog
+):
+    caplog.set_level("DEBUG")
+    broken = [{"type": "text", "text": ["a secret sentence"]}]
+    orphan = {**message("x"), "uuid": "m2", "parent_message_uuid": "gone", "content": broken}
+    server.add_chat(CHAT, messages=[message("good"), orphan])
+
+    (item,) = client.conversations.pull_standalone(tmp_path).unrendered
+
+    assert (str(item.part), item.type, item.count) == ("message", "malformed", 1)
+    assert "not fully shown" in item.reason
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert "in format_content" in logged
+    assert "TypeError" in logged
+    assert "secret" not in logged
+
+
+def test_a_chat_with_a_message_without_content_is_saved(server, client, tmp_path):
+    bare = {"uuid": "m2", "sender": "assistant", "parent_message_uuid": "m1", "text": "bare"}
+    server.add_chat(CHAT, messages=[message("good"), bare])
+
+    result = client.conversations.pull_standalone(tmp_path)
+
+    assert result == {CHAT_MD: "created"}
+    assert _unrendered(result) == [(CHAT, "message", "without_content", 1)]
+    assert "**Claude**\nbare\n" in (tmp_path / CHAT_MD).read_text()
 
 
 def test_every_project_level_result_carries_the_report(server, client, tmp_path):

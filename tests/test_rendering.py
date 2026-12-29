@@ -305,6 +305,34 @@ def test_a_tool_image_is_linked_inside_its_result():
     assert "[Image not downloaded: image]" in _render(message).markdown
 
 
+@pytest.mark.parametrize(
+    ("item", "line"),
+    [
+        ({"type": "knowledge", "title": "Doc", "url": "https://e.com"}, "- [Doc](https://e.com)"),
+        ({"type": "local_resource", "name": "out.csv"}, "[File not downloaded: out.csv]"),
+        (
+            {"type": "image", "file_uuid": "img-1", "preview_url": "/api/o/files/img-1/preview"},
+            "![image](attachments/a.webp)",
+        ),
+    ],
+    ids=["knowledge", "local_resource", "image"],
+)
+def test_an_item_of_a_known_type_shows_its_line_and_its_text(item, line):
+    message = _msg("m", ROOT_MESSAGE, _result({**item, "text": "words"}))
+
+    rendered = _render(message, saved={"img-1": "attachments/a.webp"})
+
+    assert f"[Result]\n{line}\nwords\n" in rendered.markdown
+    assert not rendered.unrendered
+
+
+def test_an_item_of_an_unknown_type_with_text_shows_just_the_text():
+    rendered = _render(_msg("m", ROOT_MESSAGE, _result({"type": "hologram", "text": "words"})))
+
+    assert "[Result]\nwords\n" in rendered.markdown
+    assert not rendered.unrendered
+
+
 # ---------------------------------------------------------------------------- thinking
 
 
@@ -345,21 +373,21 @@ def test_a_message_no_thread_reaches_is_shown_and_reported(messages, orphans):
 
 
 @pytest.mark.parametrize(
-    "broken",
+    ("broken", "kind"),
     [
-        {"content": None},
-        {"content": [_text(["not", "text"])]},
-        {"content": [_text("fine")], "sender": None},
-        {"content": [_text(HALF_EMOJI)]},
+        ({"content": None}, "malformed"),
+        ({"content": [_text(["not", "text"])]}, "malformed"),
+        ({"content": [_text("fine")], "sender": None}, "orphan"),
+        ({"content": [_text(HALF_EMOJI)]}, "orphan"),
     ],
 )
-def test_a_broken_orphan_does_not_fail_a_chat_that_was_fine_without_it(broken):
+def test_a_broken_orphan_does_not_fail_a_chat_that_was_fine_without_it(broken, kind):
     rendered = _render(_msg("a", ROOT_MESSAGE, _text("good")), {**_msg("b", "gone"), **broken})
 
     rendered.markdown.encode("utf-8")
     assert "good" in rendered.markdown
     assert ORPHANS in rendered.markdown
-    assert _reported(rendered)["message", "orphan"] == 1
+    assert _reported(rendered) == {("message", kind): 1}
 
 
 @pytest.mark.parametrize("content", [None, "a string", 7])
@@ -372,6 +400,30 @@ def test_a_broken_orphan_still_shows_its_good_parts(content):
     markdown = _render(_msg("a"), orphan).markdown
 
     assert "```\npasted\n```\n\n[Not shown: malformed content]\n\n[Image not downloaded" in markdown
+
+
+# --------------------------------------------------------- messages without content
+
+
+@pytest.mark.parametrize("parent", [ROOT_MESSAGE, "gone"])
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ({"text": "top-level words"}, "top-level words"),
+        ({"text": f"half {HALF_EMOJI}"}, r"half \ud83d"),
+        ({"text": ""}, "[Not shown: message without content]"),
+        ({"text": None}, "[Not shown: message without content]"),
+        ({}, "[Not shown: message without content]"),
+    ],
+)
+def test_a_message_without_content_shows_its_text_or_a_mark(text, shown, parent):
+    message = {"uuid": "m", "sender": "human", "parent_message_uuid": parent, **text}
+
+    rendered = _render(message)
+
+    rendered.markdown.encode("utf-8")
+    assert f"**Human**\n{shown}\n" in rendered.markdown
+    assert _reported(rendered)["message", "without_content"] == 1
 
 
 # ------------------------------------------------------------------------- odd text

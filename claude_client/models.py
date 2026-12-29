@@ -200,7 +200,8 @@ class AttachmentDict(TypedDict):
 class ChatMessageDict(TypedDict):
     """
     `files_v2` hasn't been seen in a live conversation. It's scanned like `files`, and so
-    is any entry of `attachments` with a file_kind, deduped by file_uuid.
+    is any entry of `attachments` with a file_kind, deduped by file_uuid. The top-level
+    `text` was empty in every message seen: the text is in `content`.
     """
 
     uuid: str
@@ -210,6 +211,7 @@ class ChatMessageDict(TypedDict):
     index: int
     created_at: str
     updated_at: str
+    text: NotRequired[str]
     files: NotRequired[list[ChatFileDict]]
     files_v2: NotRequired[list[ChatFileDict]]
     attachments: NotRequired[list[AttachmentDict]]

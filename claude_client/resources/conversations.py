@@ -183,8 +183,8 @@ class ConversationsResource:
 
         An image that can't be had at all is counted in `unrendered` instead, so it isn't
         asked for on every run: one without a usable preview, or one inside a tool result
-        that claude.ai refuses for good. An uploaded image that is refused still counts as
-        failed.
+        that claude.ai refuses for good (`is_refused_for_good`). An uploaded image that is
+        refused still counts as failed.
         """
         fetched = _FetchedConversation(self.get(conversation_id))
         messages = fetched.conv.get("chat_messages", [])
@@ -404,6 +404,9 @@ class ConversationsResource:
         download is logged and reported "failed" under its path (without extension), and
         the conversation is still saved. The exception is an error that stops the run (an
         expired token, a Cloudflare block, an unusable disk): like anywhere else, it raises.
+        An image without a usable preview, or one inside a tool result that claude.ai
+        refuses for good (its own 403, a 404 or a 410), isn't "failed" and doesn't get the
+        conversation retried: it's only in `unrendered`.
 
         Incremental over the network via a sidecar manifest keyed by conversation uuid: a
         conversation whose remote `updated_at` matches the manifest and whose local file

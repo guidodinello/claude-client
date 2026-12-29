@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
-from ._outcome import UnrenderedPart, printable
+from ._outcome import MessageGap, UnrenderedPart, log_frames, printable
 from .models import (
     AttachmentDict,
     ChatFileDict,
@@ -39,8 +39,6 @@ _SAFE_FILE_UUID = re.compile(r"[\w-]{1,100}", re.ASCII)
 # A type is copied to the report and the log, so anything that could be content is left out.
 _PLAIN_TYPE = re.compile(r"[\w.-]{1,40}", re.ASCII)
 _UNKNOWN_TYPE = "unknown"
-# The "type" a message no thread leads to is counted under.
-_ORPHAN = "orphan"
 
 _MIN_FENCE = 3
 
@@ -132,7 +130,7 @@ def tool_images(msg: ChatMessageDict) -> list[ToolResultItemDict]:
         for block in (content if isinstance(content, list) else [])
         if _text_field(block, "type") == "tool_result" and isinstance(block.get("content"), list)
         for item in block["content"]
-        if _text_field(item, "type") == _IMAGE_KIND and not item.get("text")
+        if _text_field(item, "type") == _IMAGE_KIND
     ]
 
 
@@ -201,9 +199,12 @@ class _MessageFormatter:
         return "\n\n".join(part for part in parts if part)
 
     def format_content(self, msg: ChatMessageDict) -> str:
-        content = msg.get("content", [])
+        if "content" not in msg:
+            self.unrendered[UnrenderedPart.MESSAGE, MessageGap.WITHOUT_CONTENT] += 1
+            return printable(_text_field(msg, "text")) or "[Not shown: message without content]"
+        content = msg["content"]
         if content is None:
-            raise TypeError("message without content")
+            raise TypeError("the message's content is null")
         return "\n\n".join(part for block in _parts(content) if (part := self.format_block(block)))
 
     def format_files(self, msg: ChatMessageDict) -> str:
@@ -228,20 +229,22 @@ class _MessageFormatter:
                 return self.not_shown(UnrenderedPart.BLOCK, kind)
 
     def format_result_item(self, item: ToolResultItemDict) -> str:
-        if isinstance(item, dict) and item.get("text"):
-            return item["text"]
+        """An item's own line, if its type has one, then its `text`, if it has any."""
+        text = item.get("text") if isinstance(item, dict) else None
+        line = ""
         match _text_field(item, "type"):
             case "text":
-                return ""
+                pass
             case "knowledge":
-                return _format_knowledge(item)
+                line = _format_knowledge(item)
             case "local_resource":
                 name = _text_field(item, "name") or _text_field(item, "file_path")
-                return _not_downloaded("File", name or "unnamed")
+                line = _not_downloaded("File", name or "unnamed")
             case "image":
-                return self.format_image(item)
-            case kind:
-                return self.not_shown(UnrenderedPart.RESULT_ITEM, kind)
+                line = self.format_image(item)
+            case kind if not text:
+                line = self.not_shown(UnrenderedPart.RESULT_ITEM, kind)
+        return "\n".join(part for part in (line, text) if part)
 
     def format_attachment(self, attachment: AttachmentDict) -> str:
         name = _text_field(attachment, "file_name")
@@ -285,14 +288,18 @@ class _MessageFormatter:
         so nothing in it may fail the conversation now. A broken section costs only itself.
         """
         parts = []
+        gap = MessageGap.ORPHAN
         for section in self.sections():
             try:
                 parts.append(printable(section(msg)))
-            except (AttributeError, TypeError):
+            except (AttributeError, TypeError) as exc:
+                uuid = printable(_text_field(msg, "uuid"))
+                log_frames(f"message {uuid}: {type(exc).__name__}", exc)
                 parts.append("[Not shown: malformed content]")
+                gap = MessageGap.MALFORMED
         text = "\n\n".join(part for part in parts if part)
         if text:
-            self.unrendered[UnrenderedPart.MESSAGE, _ORPHAN] += 1
+            self.unrendered[UnrenderedPart.MESSAGE, gap] += 1
         return text
 
 
@@ -356,9 +363,10 @@ def render_conversation(
     downloaded if its uuid is missing from the map.
 
     Every block, tool result item, attachment, file and message ends up in the markdown,
-    in full or as a mark. Those of an unknown type, and the messages no thread leads to
-    (shown in a last section), are also counted in the result's `unrendered`. The
-    guarantee stops there: an unknown field inside a part of a known type isn't noticed.
+    in full or as a mark. Those of an unknown type, the messages without content and the
+    ones no thread leads to (shown in a last section) are also counted in the result's
+    `unrendered`. The guarantee stops there: an unknown field inside a part of a known type
+    isn't noticed.
     """
     lines: list[str] = []
 

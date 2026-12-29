@@ -246,8 +246,10 @@ Some errors aren't about one item, so they raise instead: an invalid or expired 
 Cloudflare block, an unusable disk (full, read-only) and a failed listing. Any other 403 from
 claude.ai only costs the item it was for.
 
-A tool-result image that claude.ai refuses for good (403, 404, 410) or has no preview of is not
-a failure: it gets a placeholder and goes in `unrendered`, and isn't asked for again.
+A tool-result image that claude.ai refuses for good (its own 403, a 404 or a 410), or any image
+without a usable preview, is not a failure: it gets a placeholder and goes in `unrendered`. It
+isn't asked for again while the conversation is skipped as unchanged. The refusal isn't recorded,
+so whenever the conversation is fetched again, the image is asked for and reported again too.
 
 A project can also fail as a whole: if its details, its memory (`/memory`), its `project.md`,
 or its docs or conversations listing fails, what comes after that in the project isn't
@@ -267,9 +269,10 @@ as a placeholder:
 | Link in a tool result | `- [title](url)`, never fetched |
 | Thinking without its text | Its summary, or `[Thinking: no text provided]` |
 | A part of a type this client doesn't know | `[Not shown: block of type "x"]` |
+| A message that came without content | Its top-level text, or `[Not shown: message without content]` |
 | A message whose parent is missing | In full, in a last section |
 
-The last two, and images that can't be had, are also in the pull result's `unrendered` list: one
+The last three, and images that can't be had, are also in the pull result's `unrendered` list: one
 entry per conversation, part and type, with a count. The conversation itself is saved, so it
 keeps its `created` / `updated` status and isn't in `not_saved`. The CLI lists them on stderr and
 still exits 0. They're reported by the run that renders the conversation, not on every run; the
