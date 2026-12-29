@@ -537,6 +537,22 @@ def test_prune_keeps_both_names_of_a_doc_whose_rename_failed(server, client, tmp
     assert (tmp_path / "new.md").read_text() == "two"
 
 
+def test_prune_still_tracks_a_doc_that_was_renamed(server, client, tmp_path):
+    server.add_project(P)
+    server.add_doc(P, "d1", "old.md", content="text")
+    client.docs.pull(P, tmp_path)
+    server.docs[P][0]["file_name"] = "new.md"
+
+    result = client.docs.pull(P, tmp_path, prune=True)
+
+    assert result == {"new.md": "created", "old.md": "deleted"}
+    assert _manifest(tmp_path) == {"d1": {"filename": "new.md", "updated_at": ""}}
+
+    server.docs[P].clear()
+    assert client.docs.pull(P, tmp_path, prune=True) == {"new.md": "deleted"}
+    assert _manifest(tmp_path) == {}
+
+
 def test_prune_keeps_a_doc_whose_old_and_new_names_are_one_file(server, client, tmp_path):
     """On a case-insensitive filesystem "Notes.md" and "notes.md" are. Here, a hard link."""
     server.add_project(P)
