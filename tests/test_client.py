@@ -841,7 +841,7 @@ CONVERSATION_META = [
         "summary": "",
         "model": "claude-sonnet-4-20250514",
         "created_at": "2024-01-01",
-        "updated_at": "2024-01-02",
+        "updated_at": "2024-01-02T11:00:00Z",  # always the same as the detail's (verified live)
         "is_starred": False,
         "is_temporary": False,
         "project_uuid": PROJECT_ID,
@@ -1178,8 +1178,8 @@ def test_conversations_pull_fetch_failure_preserves_entry_for_later_prune(
     assert results["test-chat-conv-uui.md"] == "deleted"
 
 
-def _conv_meta(uuid: str, name: str = "Test Chat", updated_at: str = "2024-01-02") -> dict:
-    return {**CONVERSATION_META[0], "uuid": uuid, "name": name, "updated_at": updated_at}
+def _conv_meta(uuid: str, name: str = "Test Chat") -> dict:
+    return {**CONVERSATION_META[0], "uuid": uuid, "name": name}
 
 
 def _conv_detail(uuid: str, name: str = "Test Chat") -> dict:

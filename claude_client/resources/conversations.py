@@ -254,11 +254,11 @@ class ConversationsResource:
         A conversation is only skipped when its recorded images are all still on disk
         and its file was written by this version of the renderer: one written by an older
         client is missing content, so it's fetched once more even though it didn't change
-        on the web (`render_version`, see `_manifest.ManifestEntry`). One whose image
-        download failed is recorded with an empty `updated_at`, so the next run
-        re-fetches it and retries the image instead of skipping it as unchanged. A
-        conversation that fails itself keeps its previous entry, or gets none: it must
-        not look like one that is only missing an image.
+        on the web (`render_version`, see `_manifest.ManifestEntry`). One without a date is
+        never skipped. One whose image download failed is recorded with an empty
+        `updated_at`, so the next run re-fetches it and retries the image instead of
+        skipping it as unchanged. A conversation that fails itself keeps its previous
+        entry, or gets none: it must not look like one that is only missing an image.
         """
         previous = _manifest.load(out)
         # uuids confirmed present this run — see docs.py::pull for why this is kept
@@ -272,13 +272,11 @@ class ConversationsResource:
             prior = previous.get(uuid)
             if prior is not None:  # until it's saved below, so a failed one is never pruned
                 entries[uuid] = prior
-            remote_updated_at = conv_meta.get("updated_at", "")
             if (
                 not force
                 and prior is not None
                 and prior.updated_at
-                and remote_updated_at
-                and prior.updated_at == remote_updated_at
+                and prior.updated_at == conv_meta.get("updated_at")
                 and (out / prior.filename).exists()
                 and (prior.render_version or 0) >= RENDER_VERSION
                 and all((out / relpath).exists() for relpath in prior.attachments or ())
@@ -306,9 +304,12 @@ class ConversationsResource:
                     filename = conversation_filename(fetched.conv)
                     rendered = render_conversation(fetched.conv, fetched.saved)
                     report[filename] = save_text(out / filename, rendered.markdown, force=force)
+                    # The chat's own date: it may have been edited since it was listed.
+                    updated_at = fetched.conv.get("updated_at") or conv_meta.get("updated_at")
+                    # Never "" here: that's the mark of a failed image.
                     entries[uuid] = _manifest.ManifestEntry(
                         filename=filename,
-                        updated_at="" if fetched.failed else conv_meta.get("updated_at", ""),
+                        updated_at="" if fetched.failed else updated_at or None,
                         attachments=tuple(sorted(fetched.saved.values())),
                         render_version=RENDER_VERSION,
                     )

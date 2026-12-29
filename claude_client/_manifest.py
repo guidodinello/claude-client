@@ -23,6 +23,11 @@ MANIFEST_NAME = ".claude-pull-manifest.json"
 @dataclass(frozen=True, slots=True)
 class ManifestEntry:
     """
+    `updated_at` is the remote change token of what's on disk: a date, or a melange version.
+    `None` if claude.ai sent none, so the item is fetched every time. `""` means something
+    else: the pull has no use for one (docs, files, projects), or an image of that
+    conversation failed to download.
+
     The last two are only used by conversation pulls, and `None` anywhere else.
 
     `attachments` has the paths (relative to the pulled directory) of the images saved for
@@ -36,7 +41,7 @@ class ManifestEntry:
     """
 
     filename: str
-    updated_at: str
+    updated_at: str | None = None
     attachments: tuple[str, ...] | None = None
     render_version: int | None = None
 

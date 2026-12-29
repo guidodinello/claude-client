@@ -164,6 +164,64 @@ def test_an_orphan_of_an_unexpected_shape_does_not_cost_the_chat(server, client,
     assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "created"}
 
 
+# ------------------------------------------------------------------- when it was updated
+
+
+def _without_date(server, how: str) -> None:
+    for chat in server.conversations.values():
+        if how == "null":
+            chat["updated_at"] = None
+        else:
+            del chat["updated_at"]
+
+
+@pytest.mark.parametrize("how", ["null", "missing"])
+def test_a_chat_without_a_date_is_fetched_every_time_and_costs_nothing_else(
+    server, client, tmp_path, how
+):
+    server.add_chat(CHAT)
+    _without_date(server, how)
+    server.add_chat("chat-2", "gone")
+    client.conversations.pull_standalone(tmp_path)
+
+    # The backup reads an empty date as an image that failed.
+    assert "updated_at" not in _manifest(tmp_path)[CHAT]
+    del server.conversations["chat-2"]
+    server.requested.clear()
+    result = client.conversations.pull_standalone(tmp_path, prune=True)
+
+    assert result == {CHAT_MD: "unchanged", "gone-chat-2.md": "deleted"}
+    assert server.chat_requests() == [CHAT]
+
+
+def test_a_chat_edited_after_it_was_listed_is_not_marked_as_newer_than_its_text(
+    server, client, tmp_path
+):
+    """The listing says "t2", but the text that arrives is still the one from "t1"."""
+    server.add_chat(CHAT, text="old text")
+    stale = FakeResponse.of(server.conversations[CHAT])
+    server.add_chat(CHAT, text="new text", updated_at="t2")
+    server.faults[f"/{CHAT}?"] = stale
+    client.conversations.pull_standalone(tmp_path)
+
+    server.faults.clear()
+    client.conversations.pull_standalone(tmp_path)
+    assert "new text" in (tmp_path / CHAT_MD).read_text()
+
+    server.requested.clear()
+    client.conversations.pull_standalone(tmp_path)
+    assert server.chat_requests() == []
+
+
+def test_a_fetched_chat_without_a_date_takes_the_one_it_was_listed_with(server, client, tmp_path):
+    server.add_chat(CHAT)
+    server.faults[f"/{CHAT}?"] = FakeResponse.of({**server.conversations[CHAT], "updated_at": None})
+
+    client.conversations.pull_standalone(tmp_path)
+
+    assert _manifest(tmp_path)[CHAT]["updated_at"] == "t1"
+
+
 # ------------------------------------------------------------------------------ images
 
 

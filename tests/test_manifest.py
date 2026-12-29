@@ -1,3 +1,5 @@
+import json
+
 from claude_client._manifest import MANIFEST_NAME, ManifestEntry, load, prune_targets, save
 
 
@@ -17,6 +19,18 @@ def test_load_corrupt_manifest_returns_empty_and_backs_up_original(tmp_path):
 def test_save_and_load_round_trip(tmp_path):
     entries = {"doc-1": ManifestEntry(filename="notes.md", updated_at="2024-01-01")}
     save(tmp_path, entries)
+    assert load(tmp_path) == entries
+
+
+def test_an_entry_without_a_date_does_not_make_the_manifest_corrupt(tmp_path):
+    """Its date is left out of the file, and such files are already on disk."""
+    entries = {
+        "odd": ManifestEntry(filename="odd.md", updated_at=None),
+        "good": ManifestEntry(filename="good.md", updated_at="2024-01-01"),
+    }
+    save(tmp_path, entries)
+
+    assert json.loads((tmp_path / MANIFEST_NAME).read_text())["odd"] == {"filename": "odd.md"}
     assert load(tmp_path) == entries
 
 
