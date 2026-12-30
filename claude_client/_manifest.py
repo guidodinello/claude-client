@@ -38,8 +38,8 @@ class ManifestEntry:
 
     `render_version` is the `render.RENDER_VERSION` its markdown was written with. Without
     one, or with a lower one, the conversation is fetched by the next run. Either an older
-    client wrote it and left content out, or it's `None` because the conversation failed in a
-    forced pull, or while it shared its file with another one.
+    client wrote it and left content out, or it's `None` because the conversation came with a
+    part missing, or failed in a forced pull, or while it shared its file with another one.
 
     Adding a field here makes older clients read the whole manifest as corrupt (see `load`).
     """

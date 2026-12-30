@@ -135,9 +135,15 @@ class _Filenames:
                 self.sharing.update(uuids)
 
     def choose(self, uuid: str, conv: ConversationDetailDict) -> str:
-        """The name to save `conv` under. From then on, it's taken."""
-        short = conversation_filename(conv)
-        full = conversation_filename(conv, full_uuid=True)
+        """
+        The name to save `conv` under. From then on, it's taken.
+
+        `uuid` is the listed one: `conv` may have come without its own, and then every chat
+        with its title would get the same name.
+        """
+        named: ConversationDetailDict = {**conv, "uuid": uuid}
+        short = conversation_filename(named)
+        full = conversation_filename(named, full_uuid=True)
         kept = self._kept.get(uuid)
         if uuid in self.sharing:
             filename = full
@@ -201,12 +207,18 @@ class ConversationsResource:
         unlike `list`, which lists within one project's scope. Still scoped to the
         transport's org, though: there's no project id here to resolve it from, so a
         multi-org caller must pin the org up front (e.g. via `ClaudeClient.scoped`).
+
+        Raises a ValueError if the conversation comes without its list of messages: read as
+        an empty one, it would replace a good copy. An empty list is fine.
         """
         resp = self._t.get(
             f"{BASE_URL}/organizations/{self._t.org_id}/chat_conversations/{conversation_id}"
             f"?tree=True&rendering_mode=messages&render_all_tools=true&consistency=eventual"
         )
-        return resp.json()
+        conv = resp.json()
+        messages = must_have(conv, "chat_messages", "the conversation")
+        must_be_list(messages, "the conversation's messages")
+        return conv
 
     def _download_attachment(
         self, image: ChatFileDict | ToolResultItemDict, out: Path, stem: str
@@ -243,7 +255,7 @@ class ConversationsResource:
         refused still counts as failed.
         """
         fetched = _FetchedConversation(self.get(conversation_id))
-        messages = fetched.conv.get("chat_messages", [])
+        messages = fetched.conv["chat_messages"]
         # Uploads first: they have a name to save the file under, and a tool can return
         # the same image.
         images = [
@@ -328,7 +340,9 @@ class ConversationsResource:
         `updated_at`, so the next run re-fetches it and retries the image instead of
         skipping it as unchanged. A conversation that fails itself keeps its previous
         entry, or gets none: it must not look like one that is only missing an image. One
-        that comes with nothing to show, because its content is missing, counts as failed.
+        that comes with nothing to show, because its content is missing, counts as failed. One
+        that is only missing a part is saved, without a `render_version`, so the next run
+        fetches it again.
         """
         # uuids confirmed present this run — see docs.py::pull for why this is kept
         # separate from what gets saved (stale, remote-absent entries must survive a
@@ -398,7 +412,7 @@ class ConversationsResource:
                         filename=filename,
                         updated_at="" if fetched.failed else updated_at or None,
                         attachments=tuple(sorted(fetched.saved.values())),
-                        render_version=RENDER_VERSION,
+                        render_version=None if rendered.incomplete else RENDER_VERSION,
                     )
                     unrendered = rendered.unrendered + fetched.unrendered
                     for (part, kind), count in unrendered.items():
@@ -525,9 +539,10 @@ class ConversationsResource:
 
         Incremental over the network via a sidecar manifest keyed by conversation uuid: a
         conversation whose remote `updated_at` matches the manifest and whose local file
-        still exists is never re-fetched, and is reported "unchanged". There are three
+        still exists is never re-fetched, and is reported "unchanged". There are four
         exceptions: a file written by an older client that left content out, which is
-        re-fetched once; conversations that an older client saved in one file, which are
+        re-fetched once; a conversation that came with a part missing, which is re-fetched
+        until it comes whole; conversations that an older client saved in one file, which are
         re-fetched to give each its own; and one that failed under force=True or while it
         shared a file, which is re-fetched until it's saved. Pass
         force=True to bypass the manifest and always re-fetch and rewrite every file (e.g.
@@ -537,7 +552,8 @@ class ConversationsResource:
         on the web (reported "deleted"); default is off so ad-hoc pulls never delete
         anything. Returns a dict mapping each filename to "created", "updated",
         "unchanged", "deleted", "not_saved" (the conversation couldn't be fetched,
-        rendered or written; any previous local copy is kept), or (attachments only)
+        rendered or written, or came without its messages or with nothing to show in them; any
+        previous local copy is kept), or (attachments only)
         "failed". Its `not_saved` list has the reason for the last two, and its
         `unrendered` list what was left out of the conversations that were saved.
         """

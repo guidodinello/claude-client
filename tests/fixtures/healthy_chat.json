@@ -26,7 +26,6 @@
         {"type": "tool_result", "content": [{"type": "text", "text": "first"}, {"type": "text", "text": ""}, {"type": "custom", "text": "second"}]},
         {"type": "tool_result", "content": "plain result"},
         {"type": "tool_result", "content": []},
-        {"type": "tool_result", "content": null},
         {"type": "text", "text": "done\n\n```python\nprint(1)\n```"}
       ]
     },
