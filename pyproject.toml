@@ -44,9 +44,17 @@ ignore = ["SIM108"]
 [tool.ruff.lint.isort]
 known-first-party = ["claude_client"]
 
+# Standard mode, and only the shipped code: strict adds mostly "partially unknown" noise, and
+# calls unnecessary some runtime checks that protect content (see issue #80).
+[tool.pyright]
+include = ["claude_client", "main.py"]
+typeCheckingMode = "standard"
+reportMissingTypeArgument = "error"
+
 [dependency-groups]
 dev = [
     "pre-commit>=4.6.0",
+    "pyright>=1.1.414",
     "pytest>=9.0.3",
     "ruff>=0.15.12",
 ]

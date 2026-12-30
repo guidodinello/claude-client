@@ -469,5 +469,6 @@ repairs it.
 
 ```bash
 uv run ruff check --fix .   # lint
+uv run pyright              # type check (also in CI)
 uv run pytest tests/ -v     # tests
 ```

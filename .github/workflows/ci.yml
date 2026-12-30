@@ -56,6 +56,9 @@ jobs:
       - name: ruff lint
         run: uv run ruff check .
 
+      - name: pyright
+        run: uv run pyright
+
       # Hook envs live in ~/.cache/pre-commit, outside setup-uv's cache.
       # pre-commit rebuilds an env whose interpreter has since changed.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

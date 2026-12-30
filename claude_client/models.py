@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from ._outcome import ItemKind, NotSaved, PullReport, Unrendered
 
@@ -8,7 +8,7 @@ from ._outcome import ItemKind, NotSaved, PullReport, Unrendered
 class OrgDict(TypedDict):
     uuid: str
     name: str
-    capabilities: list[str]
+    capabilities: NotRequired[list[str] | None]
 
 
 class ProjectDict(TypedDict):
@@ -41,7 +41,7 @@ class DocDict(TypedDict):
 
     uuid: str
     file_name: str
-    content: str
+    content: NotRequired[str | None]
     created_at: str
     project_uuid: NotRequired[str]
     estimated_token_count: NotRequired[int]
@@ -142,14 +142,14 @@ class Page[T]:
 
 class ConversationDict(TypedDict):
     uuid: str
-    name: str
+    name: str | None
     summary: str
     model: str
     created_at: str
     updated_at: str
     is_starred: bool
     is_temporary: bool
-    project_uuid: str
+    project_uuid: NotRequired[str | None]
     current_leaf_message_uuid: str
 
 
@@ -161,7 +161,7 @@ class ToolResultItemDict(TypedDict):
     """
 
     type: str
-    text: NotRequired[str]
+    text: NotRequired[str | None]
     title: NotRequired[str]
     url: NotRequired[str]
     is_missing: NotRequired[bool]
@@ -182,11 +182,11 @@ class MessageContentDict(TypedDict):
     """
 
     type: str
-    text: NotRequired[str]
+    text: NotRequired[str | None]
     thinking: NotRequired[str]
     summaries: NotRequired[list[ThinkingSummaryDict]]
     name: NotRequired[str]
-    input: NotRequired[dict]
+    input: NotRequired[dict[str, Any] | None]
     content: NotRequired[str | list[ToolResultItemDict] | None]
 
 
@@ -217,7 +217,7 @@ class AttachmentDict(TypedDict):
     file_name: str
     file_type: str
     file_size: int
-    extracted_content: str
+    extracted_content: NotRequired[str | None]
     created_at: str
 
 
@@ -230,7 +230,7 @@ class ChatMessageDict(TypedDict):
 
     uuid: str
     sender: str
-    content: list[MessageContentDict]
+    content: NotRequired[list[MessageContentDict] | None]
     parent_message_uuid: str
     index: int
     created_at: str
@@ -243,7 +243,7 @@ class ChatMessageDict(TypedDict):
 
 class ConversationDetailDict(TypedDict):
     uuid: str
-    name: str
+    name: str | None
     summary: str
     model: str
     created_at: str
