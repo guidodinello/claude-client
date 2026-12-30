@@ -1,11 +1,18 @@
 """Unit tests for the `_client` org-resolution helper in claude_client.cli."""
 
-import argparse
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from claude_client.cli import _client, _docs_push, _project_list, _project_show
+from claude_client.cli import (
+    _AccountOptions,
+    _client,
+    _docs_push,
+    _DocsPushOptions,
+    _project_list,
+    _project_show,
+    _ProjectOptions,
+)
 
 ORG_ID = "org-uuid"
 OTHER_ORG_ID = "other-org-uuid"
@@ -28,13 +35,9 @@ def _mock_response(json_data, status_code: int = 200) -> MagicMock:
     return r
 
 
-def _args() -> argparse.Namespace:
-    return argparse.Namespace(token=TOKEN)
-
-
 @patch("claude_client._transport.requests")
 def test_client_without_project_id_skips_org_resolution(mock_req):
-    _client(_args())
+    _client(TOKEN)
     # No API calls at all — org resolution is only attempted when a project id is given.
     mock_req.get.assert_not_called()
 
@@ -43,7 +46,7 @@ def test_client_without_project_id_skips_org_resolution(mock_req):
 def test_client_single_org_account_skips_lookup(mock_req):
     mock_req.get.return_value = _mock_response(ORGS_RESPONSE)
 
-    client = _client(_args(), PROJECT_ID)
+    client = _client(TOKEN, PROJECT_ID)
 
     # Only the one chat_capable_org_ids() call — no find_project_org scan.
     assert mock_req.get.call_count == 1
@@ -64,7 +67,7 @@ def test_client_multi_org_account_resolves_owning_org(mock_req):
         _mock_response(PROJECTS_RESPONSE),  # projects in second org — found
     ]
 
-    client = _client(_args(), PROJECT_ID)
+    client = _client(TOKEN, PROJECT_ID)
 
     assert client.org_id == OTHER_ORG_ID
 
@@ -78,7 +81,7 @@ ARCHIVED = {"uuid": "old-proj", "name": "Old Project", "archived_at": ARCHIVED_A
 def test_project_list_marks_only_archived_rows(mock_client, capsys):
     mock_client.return_value.projects.list.return_value = [(ORG_ID, ACTIVE), (ORG_ID, ARCHIVED)]
 
-    _project_list(_args())
+    _project_list(_AccountOptions(TOKEN))
 
     assert capsys.readouterr().out.splitlines() == [
         f"{ORG_ID}  {PROJECT_ID}  My Project",
@@ -90,11 +93,11 @@ def test_project_list_marks_only_archived_rows(mock_client, capsys):
 def test_project_show_prints_archived_only_when_archived(mock_client, capsys):
     project = {**ARCHIVED, "description": "", "prompt_template": ""}
     mock_client.return_value.projects.get.return_value = project
-    _project_show(argparse.Namespace(token=TOKEN, project_id="old-proj"))
+    _project_show(_ProjectOptions(TOKEN, "old-proj"))
     assert f"Archived: {ARCHIVED_AT}" in capsys.readouterr().out
 
     mock_client.return_value.projects.get.return_value = {**project, "archived_at": None}
-    _project_show(argparse.Namespace(token=TOKEN, project_id="old-proj"))
+    _project_show(_ProjectOptions(TOKEN, "old-proj"))
     assert "Archived" not in capsys.readouterr().out
 
 
@@ -109,7 +112,7 @@ def test_docs_push_unreadable_201_exits_with_an_error(mock_req, tmp_path):
     resp = _mock_response(None, status_code=201)
     resp.json.side_effect = ValueError("bad json")
     mock_req.post.return_value = resp
-    args = argparse.Namespace(token=TOKEN, project_id=PROJECT_ID, file=str(file), name=None)
+    options = _DocsPushOptions(TOKEN, PROJECT_ID, str(file), name=None)
 
     with pytest.raises(SystemExit, match="Error: .*the doc may already exist"):
-        _docs_push(args)
+        _docs_push(options)
