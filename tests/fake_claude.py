@@ -1,6 +1,6 @@
 """A small in-memory claude.ai, so tests describe remote state instead of response order.
 
-`FakeClaude` answers the endpoints a pull or a migration uses, by URL. `faults` maps a URL
+`FakeClaude` answers the endpoints of pulls, migrations and uploads, by URL. `faults` maps a URL
 fragment to what the server does instead: an exception to raise, or a `FakeResponse` to return.
 """
 
@@ -67,6 +67,12 @@ CLOUDFLARE = FakeResponse("<html></html>", 403, {"cf-mitigated": "challenge"})
 MALFORMED = FakeResponse('{"cut": ', 200, _JSON)
 
 
+def _misbehave(fault: Exception | FakeResponse) -> FakeResponse:
+    if isinstance(fault, Exception):
+        raise fault
+    return fault
+
+
 def message(text: str | None, *, files: list[dict] | None = None) -> dict:
     return {
         "uuid": "m1",
@@ -94,6 +100,8 @@ class FakeClaude:
         self.conversations: dict[str, dict] = {}
         self.files: dict[str, list[dict]] = {}  # uploaded to a project
         self.file_bodies: dict[str, bytes] = {}
+        self.memories: dict[str, str] = {}  # each project's legacy memory
+        self.trims_names = False  # whether a new doc's name loses its surrounding spaces
         # {org: {path: (version, content)}}; an org that is absent answers 404.
         self.memory: dict[str, dict[str, tuple[str, str | None]]] = {ORG: {}}
         self.faults: dict[str, Exception | FakeResponse] = {}
@@ -118,7 +126,10 @@ class FakeClaude:
         return uuid
 
     def add_doc(self, project: str, uuid: str, name: str, **content: object) -> None:
-        """Pass `content=...`; leave it out for a doc the server lists without content."""
+        """
+        Pass `content=...`; leave it out for a doc the server lists without content. Anything
+        else, like `created_at`, is listed as it is.
+        """
         self.docs[project].append({"uuid": uuid, "file_name": name, **content})
 
     def add_file(
@@ -165,6 +176,7 @@ class FakeClaude:
         files: list[dict] | None = None,
         messages: list[dict] | None = None,
         org: str = ORG,
+        created_at: str | None = None,
     ) -> None:
         """Pass `messages` for anything beyond one human message with `text` and `files`."""
         self.conversations[uuid] = {
@@ -175,6 +187,8 @@ class FakeClaude:
             "project_uuid": project,
             "chat_messages": [message(text, files=files)] if messages is None else messages,
         }
+        if created_at is not None:  # the markdown shows it, so only when a test needs it
+            self.conversations[uuid]["created_at"] = created_at
 
     def chat_requests(self) -> list[str]:
         """The uuid of every chat whose messages were fetched so far, in order."""
@@ -188,6 +202,7 @@ class FakeClaude:
         with patch("claude_client._transport.requests") as http:
             http.get.side_effect = self._get
             http.post.side_effect = self._post
+            http.put.side_effect = self._put
             http.delete.side_effect = self._delete
             yield self
 
@@ -200,9 +215,16 @@ class FakeClaude:
         self.cookies.append(headers["Cookie"])
         return self._answer(url, json.loads(data))
 
+    def _put(self, url: str, *, headers: dict, data: str, **_kw: object) -> FakeResponse:
+        self.cookies.append(headers["Cookie"])
+        return self._answer(url, json.loads(data))
+
     def _delete(self, url: str, *, headers: dict, **_kw: object) -> FakeResponse:
         self.cookies.append(headers["Cookie"])
         self.requested.append(url)
+        for fragment, fault in self.faults.items():
+            if fragment in url:
+                return _misbehave(fault)
         match url.removeprefix("https://claude.ai/api/").split("/"):
             case ["organizations", _, "projects", project, "docs", uuid]:
                 self.docs[project] = [d for d in self.docs[project] if d["uuid"] != uuid]
@@ -211,8 +233,16 @@ class FakeClaude:
 
     def _create_doc(self, project: str, payload: dict) -> FakeResponse:
         doc = {"uuid": f"created-{len(self.requested)}", **payload}
+        if self.trims_names:
+            doc["file_name"] = doc["file_name"].strip()
         self.docs[project].append(doc)
         return FakeResponse.of(doc, 201)
+
+    def _update_project(self, project: str, payload: dict) -> FakeResponse:
+        if not payload:  # the real API refuses a PUT that changes nothing
+            return status(400)
+        self.projects[project].update(payload)
+        return FakeResponse.of(self.projects[project])
 
     def _answer(self, url: str, payload: dict | None) -> FakeResponse:
         def asks_for(fragment: str) -> bool:
@@ -227,9 +257,7 @@ class FakeClaude:
             return DEAD_TOKEN
         for fragment, fault in self.faults.items():
             if asks_for(fragment):
-                if isinstance(fault, Exception):
-                    raise fault
-                return fault
+                return _misbehave(fault)
         path, _, query = url.removeprefix("https://claude.ai/api/").partition("?")
         if path == "organizations":
             return FakeResponse.of(
@@ -244,6 +272,8 @@ class FakeClaude:
         match rest:
             case ["projects"]:
                 return FakeResponse.of([p for p in self.projects.values() if p["org"] == org])
+            case ["projects", project] if payload is not None:
+                return self._update_project(project, payload)
             case ["projects", project]:
                 return FakeResponse.of(self.projects[project])
             case ["projects", project, "docs"] if payload is not None:
@@ -264,7 +294,8 @@ class FakeClaude:
             case ["chat_conversations", uuid]:
                 return FakeResponse.of(self.conversations[uuid])
             case ["memory"]:
-                return FakeResponse.of({"memory": "", "controls": []})
+                memory = self.memories.get(dict(parse_qsl(query)).get("project_uuid", ""), "")
+                return FakeResponse.of({"memory": memory, "controls": []})
             case ["melange", verb]:
                 return self._melange(org, verb, payload or {})
         pytest.fail(f"unexpected URL {url}")  # not an Exception, like the one above
