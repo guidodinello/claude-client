@@ -282,6 +282,9 @@ remote id and the reason. `projects.pull` and `projects.pull_all` results carry 
 `not_saved` list for everything under them. The one of `pull_all` starts with the organizations
 that were skipped, which are also in its `orgs`.
 
+Each status is a `PullStatus` member, a `StrEnum` that compares, prints and serializes like the
+word here:
+
 | Status | Meaning |
 |---|---|
 | `created`, `updated`, `unchanged` | Saved: the local file matches the web |

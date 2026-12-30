@@ -16,6 +16,7 @@ from .._outcome import (
     ItemKind,
     NotSaved,
     PullReport,
+    PullStatus,
     item_failure,
     listed_id,
     printable,
@@ -350,7 +351,7 @@ class ProjectsResource:
 
     def _save_project_file(
         self, project_id: str, project: ProjectDict, name: str, out: Path
-    ) -> str:
+    ) -> PullStatus:
         """
         Write the project.md and return its status. If the memory can't be had, or a section
         is missing from the answers, nothing is written: that would erase what was saved before.

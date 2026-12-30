@@ -12,7 +12,7 @@ from rich.progress import Progress
 from .. import _manifest
 from .._answers import RefusedAnswerError, must_be_list
 from .._files import save_text
-from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, listed_id
+from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, PullStatus, listed_id
 from .._transport import BASE_URL, Transport
 from ..exceptions import UploadError
 from ..models import DocDict
@@ -214,7 +214,7 @@ class DocsResource:
             content = doc.get("content")
             if content is None:
                 missing = NotSaved(ItemKind.DOC, uuid, name, FailureCause.CONTENT_MISSING)
-                report.fail(missing, status="content_missing")
+                report.fail(missing, status=PullStatus.CONTENT_MISSING)
             else:
                 with report.item(ItemKind.DOC, uuid, name):
                     report[name] = save_text(out / name, content, force=force)
@@ -227,7 +227,7 @@ class DocsResource:
                 previous, entries, filenames, directory=out
             ):
                 (out / filename).unlink(missing_ok=True)
-                report[filename] = "deleted"
+                report[filename] = PullStatus.DELETED
                 if uuid not in entries:  # else it was renamed, and has its new entry
                     to_save.pop(uuid, None)
 

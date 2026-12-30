@@ -5,7 +5,7 @@ from contextlib import suppress
 from pathlib import Path
 from stat import S_IMODE
 
-from ._outcome import printable, stops_run
+from ._outcome import PullStatus, printable, stops_run
 
 _UNKNOWN_SUFFIX = ".bin"
 # Short and fixed: added to the real name, it would make a long one too long for the disk.
@@ -50,7 +50,7 @@ def _already_has(dest: Path, data: bytes) -> bool:
         return False
 
 
-def save_text(dest: Path, content: str, *, force: bool = False) -> str:
+def save_text(dest: Path, content: str, *, force: bool = False) -> PullStatus:
     """
     Write `content` to `dest` unless it's already there, and return the pull status:
     "created", "updated" or "unchanged" (never with force=True).
@@ -61,9 +61,9 @@ def save_text(dest: Path, content: str, *, force: bool = False) -> str:
     data = printable(content).encode("utf-8")
     existed = dest.exists()
     if existed and not force and _already_has(dest, data):
-        return "unchanged"
+        return PullStatus.UNCHANGED
     _write(dest, data)
-    return "updated" if existed else "created"
+    return PullStatus.UPDATED if existed else PullStatus.CREATED
 
 
 def save_download(dest: Path, content: bytes) -> None:

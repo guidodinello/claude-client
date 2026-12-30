@@ -3,6 +3,7 @@ from ._outcome import (
     ItemKind,
     NotSaved,
     PullReport,
+    PullStatus,
     Unrendered,
     UnrenderedPart,
 )
@@ -65,6 +66,7 @@ __all__ = [
     "ProjectPullResult",
     "ProjectSyncResult",
     "PullReport",
+    "PullStatus",
     "Unrendered",
     "UnrenderedPart",
     "is_archived",

@@ -16,6 +16,7 @@ from .._outcome import (
     ItemKind,
     NotSaved,
     PullReport,
+    PullStatus,
     Unrendered,
     UnrenderedPart,
     is_refused_for_good,
@@ -359,7 +360,7 @@ class ConversationsResource:
                 and (prior.render_version or 0) >= RENDER_VERSION
                 and all((out / relpath).exists() for relpath in prior.attachments or ())
             ):
-                report[prior.filename] = "unchanged"
+                report[prior.filename] = PullStatus.UNCHANGED
                 continue
             to_fetch.append((uuid, conv_meta))
 
@@ -390,9 +391,9 @@ class ConversationsResource:
                 with report.item(ItemKind.CONVERSATION, uuid, known_as):
                     fetched = future.result()
                     for relpath in fetched.downloaded:
-                        report[relpath] = "created"
+                        report[relpath] = PullStatus.CREATED
                     for failure in fetched.failed:
-                        report.fail(failure, status="failed")
+                        report.fail(failure, status=PullStatus.FAILED)
 
                     rendered = render_conversation(fetched.conv, fetched.saved)
                     if rendered.came_empty:
@@ -457,7 +458,7 @@ class ConversationsResource:
             }
             for uuid, filename in _manifest.prune_targets(previous, entries, listed):
                 (out / filename).unlink(missing_ok=True)
-                report[filename] = "deleted"
+                report[filename] = PullStatus.DELETED
                 if uuid in entries:
                     continue
                 to_save.pop(uuid, None)
@@ -469,7 +470,7 @@ class ConversationsResource:
                 )
                 if is_ours and attachments_dir.exists():
                     shutil.rmtree(attachments_dir)
-                    report[f"{ATTACHMENTS_DIR}/{uuid}"] = "deleted"
+                    report[f"{ATTACHMENTS_DIR}/{uuid}"] = PullStatus.DELETED
         for item in report.not_saved:
             if item.kind is not ItemKind.CONVERSATION or item.id not in to_save:
                 continue
