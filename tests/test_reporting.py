@@ -1158,6 +1158,23 @@ def test_cli_export_and_get_write_half_an_emoji_as_its_escape(
 # --------------------------------------------------------------------- export, migrate
 
 
+def test_export_has_the_controls_the_docs_and_the_chats(server, client):
+    server.add_project(P)
+    server.add_doc(P, "d1", "notes.md", content="words of a doc")
+    server.add_chat(GOOD, "good", "words of a chat", project=P)
+    server.faults["/memory?"] = FakeResponse.of({"memory": "", "controls": ["answer briefly"]})
+
+    text = client.projects.export(P)
+
+    assert "## Controls" in text
+    assert "- answer briefly" in text
+    assert "## Knowledge Files" in text
+    assert "### notes.md" in text
+    assert "words of a doc" in text
+    assert "## Conversations" in text
+    assert "words of a chat" in text
+
+
 def _two_chats_one_broken(server, fault) -> None:
     server.add_project(P)
     server.add_chat(BAD, "bad", "lost words", project=P)
