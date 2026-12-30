@@ -382,7 +382,8 @@ unrendered. `project export` and `project migrate` do name each conversation the
 the CLI writes the rest, lists them on stderr and exits 1; in Python they're in the `not_saved` of
 `export_data` and `migrate_project` (`export` only returns the text). They do the same with a
 knowledge doc that comes without its content, and `project migrate` with a description,
-instructions or memory missing from the answer: none is copied as if it were empty. `project export`
+instructions or memory missing from the answer: none is copied as if it were empty. `project migrate`
+also leaves out and names a conversation with nothing to show but marks, like a pull. `project export`
 fails, and writes nothing, if the description, instructions, memory or controls are missing from the
 answer. An unknown *field* inside a part of a known type isn't noticed.
 

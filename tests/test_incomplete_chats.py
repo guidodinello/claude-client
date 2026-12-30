@@ -895,3 +895,43 @@ def test_migrate_never_replaces_a_chat_with_one_without_its_messages(server, cli
     assert server.docs["p2"] == migrated
     assert [(n.id, str(n.cause)) for n in result.not_saved] == [(CHAT, "malformed")]
     assert result["conversations"] == 0
+
+
+@GONE
+@pytest.mark.parametrize("already_migrated", [True, False])
+@pytest.mark.parametrize("case", NOTHING_LEFT)
+def test_migrate_leaves_out_a_chat_with_nothing_left_in_it_and_keeps_its_name(
+    server, client, case, already_migrated, gone
+):
+    """No other chat with its title may take the name, or it would replace the good copy."""
+    server.add_project(P)
+    server.add_project("p2")
+    server.add_chat(CHAT, "Plan", "good words", project=P, created_at="t1")
+    server.add_chat("chat-2", "Plan", "other words", project=P, created_at="t2")
+    if already_migrated:
+        migrate_project(client, P, client, "p2")
+    good = [doc for doc in server.docs["p2"] if doc["file_name"] == "Conversation - Plan"]
+    assert len(good) == already_migrated
+    _arrives_as(server, CHAT, chat_messages=NOTHING_LEFT[case](gone))
+
+    result = migrate_project(client, P, client, "p2")
+
+    others = [doc for doc in server.docs["p2"] if doc not in good]
+    assert [doc for doc in server.docs["p2"] if doc in good] == good
+    assert [doc["file_name"] for doc in others] == ["Conversation - Plan-chat-2"]
+    assert "other words" in others[0]["content"]
+    assert [(n.id, str(n.cause)) for n in result.not_saved] == [(CHAT, "malformed")]
+    assert result["conversations"] == 1
+
+
+def test_migrate_still_copies_a_chat_that_is_only_missing_a_part(server, client):
+    server.add_project(P)
+    server.add_project("p2")
+    messages = _with_blocks(_text("good words"), {"type": "text"})
+    server.add_chat(CHAT, "Plan", messages=messages, project=P)
+
+    result = migrate_project(client, P, client, "p2")
+
+    (doc,) = server.docs["p2"]
+    assert 'good words\n\n[Not shown: block of type "text"]' in doc["content"]
+    assert result.not_saved == []
