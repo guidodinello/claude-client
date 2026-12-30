@@ -972,6 +972,7 @@ def test_a_missing_key_keeps_the_project_file(server, client, tmp_path, caplog, 
     assert project_file.read_bytes() == before
     assert _reported(result) == [("project", P, "malformed")]
     assert result.not_saved[0].name == "project.md"
+    assert result.not_saved[0].reason == "malformed (ValueError)"
     assert not result["Project"].ok
     assert {"new.md", "new-new-chat.md", "new-file-new.pdf"} <= _saved_names(tmp_path)
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
@@ -1299,6 +1300,32 @@ def test_cli_export_writes_what_it_has_and_exits_one(server, tmp_path, monkeypat
     captured = capsys.readouterr()
     assert "Exported to" in captured.out
     assert f"conversation {BAD_MD} [{BAD}]: http (500)" in captured.err
+
+
+@pytest.mark.parametrize("lost", [{}, {"content": None}], ids=["missing", "null"])
+def test_export_leaves_out_and_names_a_doc_that_came_without_content(server, client, lost):
+    server.add_project(P)
+    server.add_doc(P, "lost-doc", "lost.md", **lost)
+    server.add_doc(P, "empty-doc", "empty.md", content="")
+    server.add_doc(P, "good-doc", "good.md", content="kept words")
+
+    data = client.projects.export_data(P)
+
+    assert [str(item) for item in data.not_saved] == ["doc lost.md [lost-doc]: content missing"]
+    assert [doc["file_name"] for doc in data.docs] == ["empty.md", "good.md"]
+
+
+def test_cli_export_exits_one_if_a_doc_came_without_content(server, tmp_path, monkeypatch, capsys):
+    server.add_project(P)
+    server.add_doc(P, "lost-doc", "lost.md", content=None)
+    server.add_doc(P, "good-doc", "good.md", content="kept words")
+
+    assert _run_cli(monkeypatch, "project", "export", P, str(tmp_path / "out.md")) == 1
+
+    exported = (tmp_path / "out.md").read_text()
+    assert "kept words" in exported
+    assert "lost.md" not in exported
+    assert "doc lost.md [lost-doc]: content missing" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("key", PROJECT_FILE_KEYS)

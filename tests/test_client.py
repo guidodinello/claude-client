@@ -762,6 +762,33 @@ def test_docs_push_many_goes_on_after_an_unreadable_201(mock_req, client, tmp_pa
     assert results == {"a.md": False, "b.md": True}
 
 
+@pytest.mark.parametrize("answer", [{}, "", None])
+@patch("claude_client._transport.requests")
+def test_docs_push_many_goes_on_after_a_refused_listing(mock_req, client, tmp_path, answer):
+    """Without the listing, the doc to replace isn't known, so nothing is uploaded."""
+    (tmp_path / "a.md").write_text("content a")
+    (tmp_path / "b.md").write_text("content b")
+    mock_req.get.side_effect = [
+        _mock_response(ORGS_RESPONSE),
+        _mock_response(answer),
+        _mock_response([]),
+    ]
+    mock_req.post.return_value = _mock_response(DOC_FULL, status_code=201)
+
+    results = client.docs.push_many(PROJECT_ID, [tmp_path / "a.md", tmp_path / "b.md"])
+
+    assert results == {"a.md": False, "b.md": True}
+    assert mock_req.post.call_count == 1
+
+
+def test_docs_push_many_does_not_hide_any_other_value_error(client, tmp_path):
+    with (
+        patch.object(type(client.docs), "push", side_effect=ValueError("something else")),
+        pytest.raises(ValueError, match="something else"),
+    ):
+        client.docs.push_many(PROJECT_ID, [tmp_path / "a.md"])
+
+
 @patch("claude_client._transport.requests")
 def test_docs_pull_created(mock_req, client, tmp_path):
     """docs.list() already returns full content — pull must not call get() per doc."""

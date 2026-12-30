@@ -11,7 +11,15 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 from .. import _manifest
 from .._answers import must_be_list, must_have
 from .._files import save_text
-from .._outcome import ItemKind, PullReport, item_failure, listed_id, printable
+from .._outcome import (
+    FailureCause,
+    ItemKind,
+    NotSaved,
+    PullReport,
+    item_failure,
+    listed_id,
+    printable,
+)
 from .._transport import BASE_URL, Transport
 from ..exceptions import NotFoundError
 from ..models import (
@@ -229,9 +237,10 @@ class ProjectsResource:
         the project aren't included: only `pull` and `pull_all` save them.
 
         A conversation that can't be fetched is left out and listed in `not_saved`, unless
-        the error stops the run (an expired token, a Cloudflare block): then it raises. It also
-        raises if the description, instructions, memory or controls are missing from claude.ai's
-        answer, instead of returning them as empty.
+        the error stops the run (an expired token, a Cloudflare block): then it raises. A doc
+        that comes without its content is left out and listed there too. It also raises if the
+        description, instructions, memory or controls are missing from claude.ai's answer,
+        instead of returning them as empty.
         """
         project = self.get(project_id)
         # docs.list() already returns full content per doc (verified live, same as
@@ -241,9 +250,16 @@ class ProjectsResource:
         export = _project_metadata(
             project_id, project.get("name", ""), project, self._memory.get(project_id)
         )
-        export.docs = docs
 
         report = PullReport()
+        for doc in docs:
+            if doc.get("content") is None:
+                uuid = listed_id(doc)
+                name = doc.get("file_name") or uuid
+                report.fail(NotSaved(ItemKind.DOC, uuid, name, FailureCause.CONTENT_MISSING))
+            else:
+                export.docs.append(doc)
+
         for conv in self._conversations.list(project_id):
             uuid = conv["uuid"]
             with report.item(ItemKind.CONVERSATION, uuid, conversation_filename(conv)):
@@ -255,7 +271,7 @@ class ProjectsResource:
         """
         Render a project to a single markdown string (title, docs, and conversations).
 
-        It has no way to say which conversations it couldn't fetch, besides the log: use
+        It has no way to say which conversations or docs it left out, besides the log: use
         `export_data`, which lists them, and `render.render_project`.
         """
         with Progress(

@@ -335,11 +335,11 @@ placeholder is the lasting record.
 no images, so each one shows as `[Image not downloaded: name]`, and they don't report what's
 unrendered. `project export` and `project migrate` do name each conversation they couldn't fetch:
 the CLI writes the rest, lists them on stderr and exits 1; in Python they're in the `not_saved` of
-`export_data` and `migrate_project` (`export` only returns the text). `project migrate` does the
-same with a doc or a memory that comes without its content, so it never replaces a good doc with
-an empty one. `project export` fails, and writes nothing, if the description, instructions, memory
-or controls are missing from the answer. An unknown *field* inside a part of a known type isn't
-noticed.
+`export_data` and `migrate_project` (`export` only returns the text). They do the same with a
+knowledge doc that comes without its content, and `project migrate` with a memory that's missing
+from the answer: neither is copied as if it were empty. `project export` fails, and writes nothing,
+if the description, instructions, memory or controls are missing from the answer. An unknown
+*field* inside a part of a known type isn't noticed.
 
 ### A project's uploaded files
 

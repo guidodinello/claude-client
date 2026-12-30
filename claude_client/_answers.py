@@ -14,15 +14,23 @@ from logger import get_logger
 logger = get_logger(__name__)
 
 
+class RefusedAnswerError(ValueError):
+    """
+    What `refuse` raises, so that a caller can tell it from any other ValueError.
+
+    Internal: to everyone else it's a ValueError, and a failed item's reason calls it that.
+    """
+
+
 def refuse(problem: str) -> NoReturn:
     """
-    Log `problem` and raise it as a ValueError.
+    Log `problem` and raise it as a ValueError (a `RefusedAnswerError`).
 
     It's logged because an item's failure only keeps the error's class name. Write it in our own
     words, never quoting the answer: it ends up in logs and notifications.
     """
     logger.warning("%s", problem)
-    raise ValueError(problem)
+    raise RefusedAnswerError(problem)
 
 
 def must_be_list(value: object, what: str) -> list[Any]:

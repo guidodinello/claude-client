@@ -10,7 +10,7 @@ from logger import get_logger
 from rich.progress import Progress
 
 from .. import _manifest
-from .._answers import must_be_list
+from .._answers import RefusedAnswerError, must_be_list
 from .._files import save_text
 from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, listed_id
 from .._transport import BASE_URL, Transport
@@ -154,7 +154,12 @@ class DocsResource:
             try:
                 self.push(project_id, path, name=name)
                 results[name] = True
-            except (UploadError, FileNotFoundError, requests.exceptions.RequestException) as exc:
+            except (
+                UploadError,
+                FileNotFoundError,
+                RefusedAnswerError,
+                requests.exceptions.RequestException,
+            ) as exc:
                 results[name] = False
                 logger.warning("Failed to push '%s': %s", name, exc)
         return results
