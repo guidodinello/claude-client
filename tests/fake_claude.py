@@ -101,6 +101,7 @@ class FakeClaude:
         self.token_dies_at: str | None = None
         self.token_is_dead = False
         self.requested: list[str] = []  # every URL asked for, in order
+        self.cookies: list[str] = []  # the Cookie header of each request, in order
         self.timeouts: dict[str, float] = {}  # the one each URL was last asked for with
         self.page_cap = 1000  # the most chats a listing page holds, whatever limit it's asked for
 
@@ -186,12 +187,17 @@ class FakeClaude:
     def serve(self) -> Iterator[Self]:
         with patch("claude_client._transport.requests") as http:
             http.get.side_effect = self._get
-            http.post.side_effect = lambda url, *, data, **_kw: self._answer(url, json.loads(data))
+            http.post.side_effect = self._post
             yield self
 
-    def _get(self, url: str, *, timeout: float, **_kw: object) -> FakeResponse:
+    def _get(self, url: str, *, headers: dict, timeout: float, **_kw: object) -> FakeResponse:
+        self.cookies.append(headers["Cookie"])
         self.timeouts[url] = timeout
         return self._answer(url, None)
+
+    def _post(self, url: str, *, headers: dict, data: str, **_kw: object) -> FakeResponse:
+        self.cookies.append(headers["Cookie"])
+        return self._answer(url, json.loads(data))
 
     def _answer(self, url: str, payload: dict | None) -> FakeResponse:
         def asks_for(fragment: str) -> bool:

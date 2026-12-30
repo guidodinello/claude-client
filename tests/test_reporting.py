@@ -1278,3 +1278,15 @@ def test_cli_migrate_exits_one_only_if_a_chat_is_missing(
     captured = capsys.readouterr()
     assert f"{int(not something_failed)} conversation(s)" in captured.out
     assert (BAD in captured.err) == something_failed
+
+
+# --------------------------------------------------------------------------------- token
+
+
+def test_a_refreshed_token_is_sent_by_every_request_of_an_account_pull(server, client, tmp_path):
+    server.add_project(P)  # without one, there is no request for any organization
+    client.update_token("sk-ant-sid01-new-token")
+
+    client.projects.pull_all(tmp_path)
+
+    assert set(server.cookies) == {"sessionKey=sk-ant-sid01-new-token"}
