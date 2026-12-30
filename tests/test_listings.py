@@ -1,6 +1,7 @@
 """How a pull walks claude.ai's listings, and what it still asks for once it must stop."""
 
 import errno
+import logging
 import re
 import time
 from pathlib import Path
@@ -122,6 +123,120 @@ def test_a_page_with_nothing_new_that_promises_more_fails_the_listing(
         ("project", P, "malformed")
     ]
     assert sorted(tmp_path.rglob("*")) == before
+
+
+# ------------------------------------------------- a listing that can't be read as a list
+
+
+# Each listing: its URL, the call that prunes by it, and what the log calls it.
+BARE_LISTINGS = {
+    "projects": ("/projects", "projects", "the projects"),
+    "docs": (f"/projects/{P}/docs", "projects", "the project's docs"),
+    "standalone chats": ("/chat_conversations?", "standalone", "the standalone conversations"),
+}
+ENVELOPED_LISTINGS = {
+    "project chats": ("/conversations_v2", "projects", "the project's conversations"),
+    "memory": ("/melange/list", "memory", "the memory files"),
+}
+FAILS_ONLY_ITS_PROJECT = {"docs", "project chats"}
+NOT_LISTS = {"object": {}, "text": "", "null": None}
+
+
+def _unreadable_answers():
+    for name in [*BARE_LISTINGS, *ENVELOPED_LISTINGS]:
+        for shape, body in NOT_LISTS.items():
+            yield pytest.param(name, body, id=f"{name}-{shape}")
+    for name in BARE_LISTINGS:
+        page = {"data": [], "has_more": True}
+        yield pytest.param(name, page, id=f"{name}-partial")
+    for name in ENVELOPED_LISTINGS:
+        for shape, data in NOT_LISTS.items():
+            page = {"data": data, "pagination": {"has_more": False}}
+            yield pytest.param(name, page, id=f"{name}-data is {shape}")
+        page = {"data": [], "pagination": {"has_more": True}}
+        yield pytest.param(name, page, id=f"{name}-partial")
+        page = {"pagination": {"has_more": False}}
+        yield pytest.param(name, page, id=f"{name}-without data")
+    yield pytest.param("project chats", {"data": []}, id="project chats-without pagination")
+    page = {"data": [], "pagination": {}}
+    yield pytest.param("project chats", page, id="project chats-without has_more")
+    yield pytest.param("memory", {"data": [], "has_more": True}, id="memory-partial, top level")
+
+
+def _pull(client, what: str, out: Path):
+    match what:
+        case "projects":
+            return client.projects.pull_all(out, prune=True)
+        case "standalone":
+            return client.conversations.pull_standalone(out, prune=True)
+        case "memory":
+            return client.memory.pull(out, prune=True)
+
+
+def _warnings(caplog) -> str:
+    return "\n".join(r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+
+
+@pytest.mark.parametrize(("listing", "answer"), list(_unreadable_answers()))
+def test_a_listing_that_cannot_be_read_deletes_nothing_and_fails(
+    server, client, tmp_path, caplog, listing, answer
+):
+    """Read as an empty list, it would say that everything was deleted on the web."""
+    fragment, pull, called = (BARE_LISTINGS | ENVELOPED_LISTINGS)[listing]
+    server.add_project(P)
+    server.add_doc(P, "doc-1", "notes.md", content="notes")
+    _add_chats(server, 2, P, "project")
+    _add_chats(server, 2)
+    server.memory["org-1"] = {"/profile.md": ("v1", "profile"), "/topics/a.md": ("v1", "a")}
+    _pull(client, pull, tmp_path)
+    before = _everything(tmp_path)
+    assert len(before) > 2  # the manifest and what it lists
+    server.faults[fragment] = FakeResponse.of(answer)
+
+    if listing in FAILS_ONLY_ITS_PROJECT:
+        result = _pull(client, pull, tmp_path)
+        assert [(str(n.kind), n.id, str(n.cause)) for n in result.not_saved] == [
+            ("project", P, "malformed")
+        ]
+    else:
+        with pytest.raises(ValueError, match=r"claude\.ai (sent|listed)"):
+            _pull(client, pull, tmp_path)
+
+    assert _everything(tmp_path) == before
+    assert called in _warnings(caplog)
+
+
+def test_a_later_standalone_page_that_cannot_be_read_deletes_nothing(server, client, tmp_path):
+    """Taken for the end of the list, it would hide the chats that come after."""
+    server.page_cap = 2
+    _add_chats(server, 3)
+    client.conversations.pull_standalone(tmp_path)
+    before = _everything(tmp_path)
+    server.faults["offset=2"] = FakeResponse.of({})
+
+    with pytest.raises(ValueError, match="standalone conversations"):
+        client.conversations.pull_standalone(tmp_path, prune=True)
+
+    assert _everything(tmp_path) == before
+
+
+@pytest.mark.parametrize("answer", [{}, "", None])
+def test_a_projects_listing_that_cannot_be_read_is_not_a_missing_project(server, client, answer):
+    server.add_project(P)
+    server.faults["/projects"] = FakeResponse.of(answer)
+
+    with pytest.raises(ValueError, match="the projects"):
+        client.projects.find_org(P)
+
+
+@pytest.mark.parametrize(
+    "last_page",
+    [{}, {"has_more": False}, {"pagination": None}, {"pagination": {"has_more": False}}],
+)
+def test_a_memory_listing_without_more_pages_is_accepted(server, client, last_page):
+    server.faults["/melange/list"] = FakeResponse.of({"data": [], **last_page})
+
+    assert client.memory.list_entries() == []
 
 
 # --------------------------------------------------------- an account with nothing in it

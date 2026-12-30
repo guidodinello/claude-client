@@ -9,6 +9,7 @@ from logger import get_logger
 from rich.progress import Progress
 
 from .. import _manifest
+from .._answers import must_be_list, must_have, refuse
 from .._files import save_text
 from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, listed_id
 from .._transport import BASE_URL, Transport
@@ -104,9 +105,22 @@ class MemoryResource:
     # ------------------------------------------------------------- melange
 
     def list_entries(self) -> list[MelangeEntryDict]:
-        """List every melange memory file in the transport's org (metadata only)."""
+        """
+        List every melange memory file in the transport's org (metadata only).
+
+        Raises if claude.ai says there are more: how to ask for them isn't known, and a prune
+        would delete the ones that weren't seen.
+        """
         resp = self._t.post(f"{BASE_URL}/organizations/{self._t.org_id}/melange/list", {})
-        return resp.json()["data"]
+        answer = resp.json()
+        what = "the memory files"
+        entries = must_be_list(must_have(answer, "data", what), what)
+        match answer:
+            case {"has_more": more} if more:
+                refuse(f"claude.ai listed only some of {what}")
+            case {"pagination": {"has_more": more}} if more:
+                refuse(f"claude.ai listed only some of {what}")
+        return entries
 
     def read_entry(self, path: str) -> MelangeFileDict:
         """Read one melange memory file, including its raw markdown `content`."""

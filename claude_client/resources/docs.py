@@ -10,6 +10,7 @@ from logger import get_logger
 from rich.progress import Progress
 
 from .. import _manifest
+from .._answers import must_be_list
 from .._files import save_text
 from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, listed_id
 from .._transport import BASE_URL, Transport
@@ -65,7 +66,7 @@ class DocsResource:
     def list(self, project_id: str) -> list[DocDict]:
         """List a project's docs. Scoped to the transport's org — see class docstring."""
         resp = self._t.get(f"{BASE_URL}/organizations/{self._t.org_id}/projects/{project_id}/docs")
-        return resp.json()
+        return must_be_list(resp.json(), "the project's docs")
 
     def get(self, project_id: str, doc_id: str) -> DocDict:
         """Fetch a single doc with its full content. Scoped to the transport's org."""
