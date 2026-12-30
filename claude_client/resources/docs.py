@@ -94,7 +94,8 @@ class DocsResource:
         Create a new doc with a single POST. Scoped to the transport's org.
 
         It never lists, replaces or deletes the project's docs, so two docs can end up
-        with the same name. Use `push_content` to replace the doc that has this name.
+        with the same name. Use `push_content` to replace by name; it replaces only the
+        first doc with that name, so any other one stays (remove it with `rm`).
 
         Raises `UploadError` if the answer is a 2xx other than 201, or a 201 whose body
         can't be read. The doc may already exist then, so creating it again can leave
