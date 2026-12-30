@@ -296,6 +296,8 @@ class FakeClaude:
             case ["memory"]:
                 memory = self.memories.get(dict(parse_qsl(query)).get("project_uuid", ""), "")
                 return FakeResponse.of({"memory": memory, "controls": []})
+            case ["cowork", "scheduled_tasks", _, "run"] if payload is not None:
+                return FakeResponse.of({})
             case ["melange", verb]:
                 return self._melange(org, verb, payload or {})
         pytest.fail(f"unexpected URL {url}")  # not an Exception, like the one above
