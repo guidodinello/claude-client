@@ -738,6 +738,20 @@ def test_a_missing_part_leaves_a_mark_and_the_next_run_repairs_it(
     assert server.chat_requests() == []
 
 
+def test_a_result_with_words_and_a_missing_text_is_worth_saving(server, client, tmp_path):
+    """The words are inside the same part that has the mark, and nowhere else."""
+    server.add_chat(CHAT, messages=_with_blocks(_result(_text("good words"), {"type": "text"})))
+
+    for status_now in ("created", "unchanged"):
+        result = client.conversations.pull_standalone(tmp_path)
+        assert result == {CHAT_MD: status_now}
+        assert _unrendered(result) == [(CHAT, "tool result item", "text", 1)]
+
+    mark = '[Not shown: tool result item of type "text"]'
+    assert f"[Result]\ngood words\n{mark}\n" in (tmp_path / CHAT_MD).read_text()
+    assert server.chat_requests() == [CHAT, CHAT]
+
+
 @GONE
 @pytest.mark.parametrize("top_level", [{}, {"text": "top-level words"}], ids=["mark", "text"])
 def test_a_chat_with_a_message_without_content_is_fetched_until_it_comes_whole(

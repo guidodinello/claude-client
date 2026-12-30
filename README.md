@@ -384,9 +384,10 @@ that gain content are rewritten (and any you edited by hand, as with `--force`),
 and one that fails is tried again next time.
 Each conversation's manifest entry records it (`render_version`).
 
-**Don't run an older version on that mirror afterwards.** It doesn't know the new manifest field,
-so it sets the manifest aside as corrupt, fetches everything again and writes the Markdown
-without the new content. Upgrading again repairs it.
+**Don't run an older version on that mirror afterwards.** It writes the Markdown of what it fetches
+without the new content. If it's from before `render_version`, it doesn't know that manifest field
+either, so it sets the manifest aside as corrupt and fetches everything again. Upgrading again
+repairs it.
 
 ## Development
 
