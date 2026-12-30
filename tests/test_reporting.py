@@ -1284,7 +1284,8 @@ def test_cli_migrate_exits_one_only_if_a_chat_is_missing(
 
 
 def test_a_refreshed_token_is_sent_by_every_request_of_an_account_pull(server, client, tmp_path):
-    server.add_project(P)  # without one, there is no request for any organization
+    # a project makes the pull build a per-org transport, which reads the stored token
+    server.add_project(P)
     client.update_token("sk-ant-sid01-new-token")
 
     client.projects.pull_all(tmp_path)
