@@ -101,6 +101,18 @@ def test_a_chat_keeps_its_full_name_when_its_twin_is_gone(server, client, tmp_pa
     assert _names(tmp_path) == {TWO: FULL[TWO]}
 
 
+def test_a_new_chat_does_not_overwrite_a_twin_that_is_gone_from_the_web(server, client, tmp_path):
+    _add_twins(server, ONE)
+    client.conversations.pull_standalone(tmp_path)
+    del server.conversations[ONE]
+    _add_twins(server, TWO)
+
+    client.conversations.pull_standalone(tmp_path)
+
+    assert WORDS[ONE] in (tmp_path / SHORT).read_text()
+    assert WORDS[TWO] in (tmp_path / FULL[TWO]).read_text()
+
+
 @pytest.mark.parametrize("twin_fails", [False, True])
 def test_a_chat_with_the_short_name_is_pruned_though_its_twin_stays(
     server, client, tmp_path, twin_fails
@@ -310,6 +322,22 @@ def test_new_projects_only_get_as_much_uuid_as_they_need(server, client, tmp_pat
         "bbbbbbbb-1": "same-bbbbbbbb",
         "cccccccc-1": "alone",
     }
+
+
+def test_a_project_named_like_the_folder_of_a_twin_does_not_share_it(server, client, tmp_path):
+    other, namesake = "bbbbbbbb-1", "cccccccc-1"
+    for uuid, name in ((ONE, "same"), (other, "same"), (namesake, "same aaaaaaaa")):
+        server.add_project(uuid, name)
+        server.add_doc(uuid, f"doc-{uuid}", f"{uuid}.md", content="words")
+
+    client.projects.pull_all(tmp_path)
+
+    assert _names(tmp_path) == {
+        ONE: f"same-{ONE}",
+        other: "same-bbbbbbbb",
+        namesake: "same-aaaaaaaa",
+    }
+    _assert_each_project_has_its_own(tmp_path, ONE, other, namesake)
 
 
 def test_a_long_name_cut_at_a_hyphen_keeps_it(server, client, tmp_path):

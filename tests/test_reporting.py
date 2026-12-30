@@ -1158,6 +1158,23 @@ def test_cli_export_and_get_write_half_an_emoji_as_its_escape(
 # --------------------------------------------------------------------- export, migrate
 
 
+def test_export_has_the_controls_the_docs_and_the_chats(server, client):
+    server.add_project(P)
+    server.add_doc(P, "d1", "notes.md", content="words of a doc")
+    server.add_chat(GOOD, "good", "words of a chat", project=P)
+    server.faults["/memory?"] = FakeResponse.of({"memory": "", "controls": ["answer briefly"]})
+
+    text = client.projects.export(P)
+
+    assert "## Controls" in text
+    assert "- answer briefly" in text
+    assert "## Knowledge Files" in text
+    assert "### notes.md" in text
+    assert "words of a doc" in text
+    assert "## Conversations" in text
+    assert "words of a chat" in text
+
+
 def _two_chats_one_broken(server, fault) -> None:
     server.add_project(P)
     server.add_chat(BAD, "bad", "lost words", project=P)
@@ -1261,3 +1278,16 @@ def test_cli_migrate_exits_one_only_if_a_chat_is_missing(
     captured = capsys.readouterr()
     assert f"{int(not something_failed)} conversation(s)" in captured.out
     assert (BAD in captured.err) == something_failed
+
+
+# --------------------------------------------------------------------------------- token
+
+
+def test_a_refreshed_token_is_sent_by_every_request_of_an_account_pull(server, client, tmp_path):
+    # a project makes the pull build a per-org transport, which reads the stored token
+    server.add_project(P)
+    client.update_token("sk-ant-sid01-new-token")
+
+    client.projects.pull_all(tmp_path)
+
+    assert set(server.cookies) == {"sessionKey=sk-ant-sid01-new-token"}
