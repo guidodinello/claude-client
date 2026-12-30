@@ -7,8 +7,9 @@ from pathlib import Path
 import pytest
 from curl_cffi.requests.exceptions import Timeout
 
-from claude_client import AuthError, ClaudeClient, cli
+from claude_client import AuthError, ClaudeClient, cli, migrate_project
 from claude_client._manifest import MANIFEST_NAME
+from claude_client.render import render_conversation
 
 from .fake_claude import (
     CLOUDFLARE,
@@ -492,11 +493,10 @@ def test_a_chat_that_came_with_nothing_to_show_keeps_the_good_copy(server, clien
     [
         {"content": [{"type": "text", "text": "words"}]},
         {"content": None, "text": "top-level words"},
-        {"content": None, "files": [{"file_kind": "blob", "file_name": "a.xlsx"}]},
         {"content": None, "attachments": [{"file_name": "", "extracted_content": "paste"}]},
         {"content": [{"type": "hologram"}]},
     ],
-    ids=["content", "top-level text", "file", "paste", "unknown block"],
+    ids=["content", "top-level text", "paste", "unknown block"],
 )
 def test_a_null_message_does_not_stop_a_chat_that_has_something_to_show(
     server, client, tmp_path, other
@@ -593,3 +593,433 @@ def test_an_unchanged_chat_is_not_reported_again(server, client, tmp_path):
     client.conversations.pull_standalone(tmp_path)
 
     assert client.conversations.pull_standalone(tmp_path).unrendered == []
+
+
+# ------------------------------------------------- a known part without its main field
+
+MISSING = object()
+GONE = pytest.mark.parametrize("gone", [MISSING, None], ids=["missing", "null"])
+
+
+def _without(part: dict, key: str, gone: object) -> dict:
+    """`part` as claude.ai would send it without `key`, or with a null one."""
+    rest = {name: value for name, value in part.items() if name != key}
+    return rest if gone is MISSING else {**rest, key: gone}
+
+
+def _text(text: object) -> dict:
+    return {"type": "text", "text": text}
+
+
+def _tool_call(**fields: object) -> dict:
+    return {"type": "tool_use", "input": {"q": "x"}, **fields}
+
+
+def _arrives_as(server, uuid: str, /, **changes: object) -> None:
+    """From now on the chat's own answer has these changes; what's listed stays whole."""
+    chat = {**server.conversations[uuid], **changes}
+    left = {key: value for key, value in chat.items() if value is not MISSING}
+    server.faults[f"/{uuid}?"] = FakeResponse.of(left)
+
+
+def _message_with(*blocks: dict, **fields: object) -> list[dict]:
+    return [{**_with_blocks(*blocks)[0], **fields}]
+
+
+THINKING_WITHOUT_TEXT = {"type": "thinking", "thinking": "", "summaries": []}
+ATTACHMENT = {"file_name": "a.txt", "file_type": "txt", "extracted_content": "pasted words"}
+ATTACHMENT_WITHOUT_TEXT = {**ATTACHMENT, "extracted_content": ""}
+BLOB = {"file_kind": "blob", "file_name": "a.xlsx"}
+IMAGE_WITHOUT_PREVIEW = {**image("img-1"), "preview_url": None}
+LOST_TEXT = {gone: _without(_text("x"), "text", gone) for gone in (MISSING, None)}
+# The messages of a chat when all that had words in it came without them.
+NOTHING_LEFT = {
+    "no messages": lambda gone: gone,
+    "text": lambda gone: _with_blocks(LOST_TEXT[gone]),
+    "text and thinking": lambda gone: _with_blocks(THINKING_WITHOUT_TEXT, LOST_TEXT[gone]),
+    "text and an empty one": lambda gone: _with_blocks(_text(""), LOST_TEXT[gone]),
+    "text and an empty result": lambda gone: _with_blocks(_result(), LOST_TEXT[gone]),
+    "text and an attachment without any": lambda gone: _message_with(
+        LOST_TEXT[gone], attachments=[ATTACHMENT_WITHOUT_TEXT]
+    ),
+    "text with a missing parent": lambda gone: _message_with(
+        LOST_TEXT[gone], parent_message_uuid="gone"
+    ),
+    "tool call": lambda gone: _with_blocks(_without(_tool_call(name="search"), "input", gone)),
+    "tool result": lambda gone: _with_blocks(_without(_result(), "content", gone)),
+    "text of a tool result": lambda gone: _with_blocks(_result(LOST_TEXT[gone])),
+    "text of an attachment": lambda gone: _message_with(
+        attachments=[_without(ATTACHMENT, "extracted_content", gone)]
+    ),
+    "text and a file": lambda gone: _message_with(LOST_TEXT[gone], files=[BLOB]),
+    "text and an image": lambda gone: _message_with(LOST_TEXT[gone], files=[IMAGE_WITHOUT_PREVIEW]),
+    "text and a tool's file": lambda gone: _with_blocks(
+        LOST_TEXT[gone], _result({"type": "local_resource", "name": "out.csv"})
+    ),
+    "text and a tool's image": lambda gone: _with_blocks(
+        LOST_TEXT[gone], _result(_tool_image(preview_url=None))
+    ),
+}
+
+
+@GONE
+@pytest.mark.parametrize("prune", [False, True])
+@pytest.mark.parametrize("case", NOTHING_LEFT)
+def test_a_chat_with_nothing_left_in_it_never_replaces_the_good_copy(
+    server, client, tmp_path, case, prune, gone
+):
+    server.add_chat(CHAT, text="good copy")
+    client.conversations.pull_standalone(tmp_path)
+    good = (tmp_path / CHAT_MD).read_bytes()
+    server.add_chat(CHAT, text="new words", updated_at="t2")
+    _arrives_as(server, CHAT, chat_messages=NOTHING_LEFT[case](gone))
+
+    result = client.conversations.pull_standalone(tmp_path, prune=prune)
+
+    assert result == {CHAT_MD: "not_saved"}
+    assert [(n.id, str(n.cause)) for n in result.not_saved] == [(CHAT, "malformed")]
+    assert result.unrendered == []
+    assert (tmp_path / CHAT_MD).read_bytes() == good
+
+    server.faults.clear()
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "updated"}
+    assert "new words" in (tmp_path / CHAT_MD).read_text()
+
+
+# A whole part -> how it comes without its main field, the mark that leaves, what's reported.
+ONE_PART_MISSING = {
+    "text": (
+        _text("x"),
+        lambda gone: LOST_TEXT[gone],
+        '[Not shown: block of type "text"]',
+        ("block", "text"),
+    ),
+    "tool call": (
+        _tool_call(name="search"),
+        lambda gone: _without(_tool_call(name="search"), "input", gone),
+        '[Not shown: block of type "tool_use" (search)]',
+        ("block", "tool_use"),
+    ),
+    "tool call without a name": (
+        _tool_call(),
+        lambda gone: _without(_tool_call(), "input", gone),
+        '[Not shown: block of type "tool_use"]',
+        ("block", "tool_use"),
+    ),
+    "tool result": (
+        _result(_text("x")),
+        lambda gone: _without(_result(), "content", gone),
+        '[Not shown: block of type "tool_result"]',
+        ("block", "tool_result"),
+    ),
+    "text of a tool result": (
+        _result(_text("x")),
+        lambda gone: _result(LOST_TEXT[gone]),
+        '[Result]\n[Not shown: tool result item of type "text"]',
+        ("tool result item", "text"),
+    ),
+}
+
+
+@GONE
+@pytest.mark.parametrize("case", ONE_PART_MISSING)
+def test_a_missing_part_leaves_a_mark_and_the_next_run_repairs_it(
+    server, client, tmp_path, case, gone
+):
+    part, spoil, mark, reported = ONE_PART_MISSING[case]
+    server.add_chat(CHAT, messages=_with_blocks(_text("good words"), part))
+    client.conversations.pull_standalone(tmp_path)
+    whole = (tmp_path / CHAT_MD).read_bytes()
+    server.conversations[CHAT]["updated_at"] = "t2"
+    _arrives_as(server, CHAT, chat_messages=_with_blocks(_text("good words"), spoil(gone)))
+
+    first = client.conversations.pull_standalone(tmp_path)
+
+    assert first == {CHAT_MD: "updated"}
+    assert first.not_saved == []
+    assert _unrendered(first) == [(CHAT, *reported, 1)]
+    assert f"good words\n\n{mark}\n" in (tmp_path / CHAT_MD).read_text()
+
+    server.faults.clear()
+    second = client.conversations.pull_standalone(tmp_path)
+    assert second == {CHAT_MD: "updated"}
+    assert second.unrendered == []
+    assert (tmp_path / CHAT_MD).read_bytes() == whole
+
+    server.requested.clear()
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "unchanged"}
+    assert server.chat_requests() == []
+
+
+@GONE
+def test_an_attachment_without_its_text_leaves_a_mark_and_the_next_run_repairs_it(
+    server, client, tmp_path, gone
+):
+    server.add_chat(CHAT, messages=_message_with(_text("typed"), attachments=[ATTACHMENT]))
+    client.conversations.pull_standalone(tmp_path)
+    whole = (tmp_path / CHAT_MD).read_bytes()
+    server.conversations[CHAT]["updated_at"] = "t2"
+    lost = _without(ATTACHMENT, "extracted_content", gone)
+    _arrives_as(server, CHAT, chat_messages=_message_with(_text("typed"), attachments=[lost, lost]))
+
+    first = client.conversations.pull_standalone(tmp_path)
+
+    assert first == {CHAT_MD: "updated"}
+    assert _unrendered(first) == [(CHAT, "attachment", "txt", 2)]
+    mark = '[Not shown: attachment of type "txt" (a.txt)]'
+    assert f"{mark}\n\n{mark}\n\ntyped\n" in (tmp_path / CHAT_MD).read_text()
+
+    server.faults.clear()
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "updated"}
+    assert (tmp_path / CHAT_MD).read_bytes() == whole
+
+    server.requested.clear()
+    client.conversations.pull_standalone(tmp_path)
+    assert server.chat_requests() == []
+
+
+def test_a_saved_image_is_worth_saving_the_chat_but_the_mark_of_a_failed_one_is_not(
+    server, client, tmp_path
+):
+    server.add_chat(CHAT, messages=_message_with({"type": "text"}, files=[image("img-1")]))
+    server.faults["/files/img-1"] = status(500)
+
+    failed = client.conversations.pull_standalone(tmp_path)
+    assert failed[CHAT_MD] == "not_saved"
+    assert {n.id for n in failed.not_saved} == {CHAT, "img-1"}
+    assert not (tmp_path / CHAT_MD).exists()
+
+    server.faults.clear()
+    saved = client.conversations.pull_standalone(tmp_path)
+    assert saved[CHAT_MD] == "created"
+    assert _unrendered(saved) == [(CHAT, "block", "text", 1)]
+
+
+def test_the_text_next_to_a_file_that_was_not_downloaded_is_worth_saving(server, client, tmp_path):
+    captioned = _result(_tool_image(preview_url=None, text="a caption"))
+    server.add_chat(CHAT, messages=_with_blocks({"type": "text"}, captioned))
+
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "created"}
+    assert "a caption" in (tmp_path / CHAT_MD).read_text()
+
+
+def test_a_result_with_words_and_a_missing_text_is_worth_saving(server, client, tmp_path):
+    """The words are inside the same part that has the mark, and nowhere else."""
+    server.add_chat(CHAT, messages=_with_blocks(_result(_text("good words"), {"type": "text"})))
+
+    for status_now in ("created", "unchanged"):
+        result = client.conversations.pull_standalone(tmp_path)
+        assert result == {CHAT_MD: status_now}
+        assert _unrendered(result) == [(CHAT, "tool result item", "text", 1)]
+
+    mark = '[Not shown: tool result item of type "text"]'
+    assert f"[Result]\ngood words\n{mark}\n" in (tmp_path / CHAT_MD).read_text()
+    assert server.chat_requests() == [CHAT, CHAT]
+
+
+@GONE
+@pytest.mark.parametrize("top_level", [{}, {"text": "top-level words"}], ids=["mark", "text"])
+def test_a_chat_with_a_message_without_content_is_fetched_until_it_comes_whole(
+    server, client, tmp_path, top_level, gone
+):
+    second = {**message("second words"), "uuid": "m2", "parent_message_uuid": "m1"}
+    server.add_chat(CHAT, messages=[message("good words"), second])
+    bare = _without({**second, **top_level}, "content", gone)
+    _arrives_as(server, CHAT, chat_messages=[message("good words"), bare])
+
+    for _ in range(2):
+        result = client.conversations.pull_standalone(tmp_path)
+        assert _unrendered(result) == [(CHAT, "message", "without_content", 1)]
+
+    server.faults.clear()
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "updated"}
+    assert "second words" in (tmp_path / CHAT_MD).read_text()
+
+    server.requested.clear()
+    client.conversations.pull_standalone(tmp_path)
+    assert server.chat_requests() == []
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [],
+        [message("words"), {**message(""), "uuid": "m2", "content": []}],
+        _with_blocks(_text("")),
+        _with_blocks(_text("words"), _tool_call(name="search", input={})),
+        _with_blocks(_text("words"), {"type": "tool_result", "content": ""}),
+        _with_blocks(_text("words"), _result()),
+        _with_blocks(_text("words"), _result(_text(""))),
+        _message_with(attachments=[ATTACHMENT_WITHOUT_TEXT]),
+    ],
+    ids=[
+        "chat",
+        "message",
+        "text",
+        "tool call",
+        "result",
+        "result list",
+        "result text",
+        "attachment",
+    ],
+)
+def test_an_empty_field_is_not_a_missing_one(server, client, tmp_path, messages):
+    server.add_chat(CHAT, messages=messages)
+
+    first = client.conversations.pull_standalone(tmp_path)
+
+    assert first == {CHAT_MD: "created"}
+    assert first.not_saved == first.unrendered == []
+    assert "Not shown" not in (tmp_path / CHAT_MD).read_text()
+    server.requested.clear()
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "unchanged"}
+    assert server.chat_requests() == []
+
+
+def test_a_chat_with_an_unknown_part_is_not_fetched_again(server, client, tmp_path):
+    """Asking again wouldn't help: nothing is missing from the answer."""
+    _add_odd_chat(server)
+    client.conversations.pull_standalone(tmp_path)
+    server.requested.clear()
+
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "unchanged"}
+    assert server.chat_requests() == []
+
+
+@pytest.mark.parametrize("others", [[], [message("good")]], ids=["alone", "next to words"])
+def test_what_a_broken_section_had_shown_does_not_count(others):
+    """Its words never get to the file, so they can't make the chat worth saving."""
+    blocks = [_text("lost words"), {"type": "text"}, _text(["not", "text"])]
+    (orphan,) = _message_with(*blocks, uuid="m2", parent_message_uuid="gone")
+
+    rendered = render_conversation({"name": "Chat", "chat_messages": [*others, orphan]}, {})
+
+    assert "lost words" not in rendered.markdown
+    assert rendered.incomplete
+    assert rendered.came_empty == (not others)
+    assert [(str(part), kind) for part, kind in rendered.unrendered] == [("message", "malformed")]
+
+
+def test_a_chat_already_emptied_on_disk_is_repaired_by_a_normal_pull(server, client, tmp_path):
+    server.add_chat(CHAT, text="good words")
+    client.conversations.pull_standalone(tmp_path)
+    whole = (tmp_path / CHAT_MD).read_bytes()
+    entries = _manifest(tmp_path)
+    entries[CHAT]["render_version"] = 1
+    (tmp_path / MANIFEST_NAME).write_text(json.dumps(entries))
+    (tmp_path / CHAT_MD).write_text("### Chat\n")
+
+    assert client.conversations.pull_standalone(tmp_path) == {CHAT_MD: "updated"}
+    assert (tmp_path / CHAT_MD).read_bytes() == whole
+
+    server.requested.clear()
+    client.conversations.pull_standalone(tmp_path)
+    assert server.chat_requests() == []
+
+
+# ----------------------------------------------------------------- without its own uuid
+
+
+@GONE
+def test_two_chats_that_arrive_without_a_uuid_keep_a_file_each(server, client, tmp_path, gone):
+    words = {"aaaaaaaa-1": "first words", "bbbbbbbb-2": "second words"}
+    for uuid, text in words.items():
+        server.add_chat(uuid, text=text)
+    client.conversations.pull_standalone(tmp_path)
+    for uuid in words:
+        server.conversations[uuid]["updated_at"] = "t2"
+        _arrives_as(server, uuid, uuid=gone)
+
+    result = client.conversations.pull_standalone(tmp_path, prune=True)
+
+    files = {"chat-aaaaaaaa.md": "first words", "chat-bbbbbbbb.md": "second words"}
+    assert result == dict.fromkeys(files, "unchanged")
+    assert {path.name for path in tmp_path.glob("*.md")} == set(files)
+    for name, text in files.items():
+        assert text in (tmp_path / name).read_text()
+
+
+# ------------------------------------------------------------------- export and migrate
+
+
+@GONE
+def test_export_leaves_out_and_names_a_chat_without_its_messages(server, client, gone):
+    server.add_project(P)
+    server.add_chat(CHAT, project=P)
+    server.add_chat("chat-2", "Good", "good words", project=P)
+    _arrives_as(server, CHAT, chat_messages=gone)
+
+    data = client.projects.export_data(P)
+
+    assert [chat["uuid"] for chat in data.conversations] == ["chat-2"]
+    assert [(n.id, str(n.cause)) for n in data.not_saved] == [(CHAT, "malformed")]
+
+
+@GONE
+def test_migrate_never_replaces_a_chat_with_one_without_its_messages(server, client, gone):
+    server.add_project(P)
+    server.add_project("p2")
+    server.add_chat(CHAT, text="good words", project=P)
+    migrate_project(client, P, client, "p2")
+    migrated = list(server.docs["p2"])
+    assert "good words" in migrated[0]["content"]
+    _arrives_as(server, CHAT, chat_messages=gone)
+
+    result = migrate_project(client, P, client, "p2")
+
+    assert server.docs["p2"] == migrated
+    assert [(n.id, str(n.cause)) for n in result.not_saved] == [(CHAT, "malformed")]
+    assert result["conversations"] == 0
+
+
+@GONE
+@pytest.mark.parametrize("already_migrated", [True, False])
+@pytest.mark.parametrize("case", NOTHING_LEFT)
+def test_migrate_leaves_out_a_chat_with_nothing_left_in_it_and_keeps_its_name(
+    server, client, case, already_migrated, gone
+):
+    """No other chat with its title may take the name, or it would replace the good copy."""
+    server.add_project(P)
+    server.add_project("p2")
+    server.add_chat(CHAT, "Plan", "good words", project=P, created_at="t1")
+    server.add_chat("chat-2", "Plan", "other words", project=P, created_at="t2")
+    if already_migrated:
+        migrate_project(client, P, client, "p2")
+    good = [doc for doc in server.docs["p2"] if doc["file_name"] == "Conversation - Plan"]
+    assert len(good) == already_migrated
+    _arrives_as(server, CHAT, chat_messages=NOTHING_LEFT[case](gone))
+
+    result = migrate_project(client, P, client, "p2")
+
+    others = [doc for doc in server.docs["p2"] if doc not in good]
+    assert [doc for doc in server.docs["p2"] if doc in good] == good
+    assert [doc["file_name"] for doc in others] == ["Conversation - Plan-chat-2"]
+    assert "other words" in others[0]["content"]
+    assert [(n.id, str(n.cause)) for n in result.not_saved] == [(CHAT, "malformed")]
+    assert result["conversations"] == 1
+
+
+def test_migrate_still_copies_a_chat_that_is_only_missing_a_part(server, client):
+    server.add_project(P)
+    server.add_project("p2")
+    messages = _with_blocks(_text("good words"), {"type": "text"})
+    server.add_chat(CHAT, "Plan", messages=messages, project=P)
+
+    result = migrate_project(client, P, client, "p2")
+
+    (doc,) = server.docs["p2"]
+    assert 'good words\n\n[Not shown: block of type "text"]' in doc["content"]
+    assert result.not_saved == []
+
+
+def test_migrate_still_copies_a_chat_that_only_has_images_and_files(server, client):
+    """Nothing was lost: this is all there is in it."""
+    server.add_project(P)
+    server.add_project("p2")
+    server.add_chat(CHAT, messages=_message_with(files=[image("img-1"), BLOB]), project=P)
+
+    result = migrate_project(client, P, client, "p2")
+
+    (doc,) = server.docs["p2"]
+    assert "[Image not downloaded: shot.png]\n\n[File not downloaded: a.xlsx]" in doc["content"]
+    assert result.not_saved == []

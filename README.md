@@ -53,7 +53,8 @@ manifest (`.claude-pull-manifest.json`) tracks what was pulled, keyed by remote 
 `--prune` to also delete local files/directories whose remote item no longer exists (off by
 default, so ad-hoc pulls never delete anything). Conversations skip the network fetch entirely
 when the manifest shows nothing changed (except once after an upgrade that renders them better, see
-[Upgrading](#upgrading-an-existing-mirror)); docs get their content for free from the same list
+[Upgrading](#upgrading-an-existing-mirror), and while [a part of one is
+missing](#what-a-conversations-markdown-holds)); docs get their content for free from the same list
 call that finds them (no separate per-doc fetch), so they're incremental by content match with
 no extra round-trip, and still support pruning.
 
@@ -353,20 +354,32 @@ as a placeholder:
 | Any other uploaded file, or a file a tool made | `[File not downloaded: name]` |
 | Link in a tool result | `- [title](url)`, never fetched |
 | Thinking without its text | Its summary, or `[Thinking: no text provided]` |
+| An attachment with an empty text | `[Attachment: name, no text provided]` |
 | A null title | `Untitled`, also in the file name |
 | Half an emoji, which no file can hold | Its escape: `\ud83d` (in docs, `project.md` and memory files too) |
 | A part of a type this client doesn't know | `[Not shown: block of type "x"]` |
+| A text, a tool call, a tool result or an attachment that came without its text, input or content, or with a null one | `[Not shown: block of type "text"]` (a tool call's and an attachment's also have their name) |
 | A message that came without content, or with a null one | Its top-level text, or `[Not shown: message without content]` |
 | A message whose parent is missing | In full, in a last section |
 
-A chat that comes with nothing to show, because at least one message lost its content and no other
-has any, is `not_saved`: it would replace a good copy with a mark.
+A chat that comes without its list of messages is `not_saved`, and its old copy is kept. So is one
+with nothing to show, because at least one message or part lost its content and no other has any: it
+would replace a good copy with a mark. The mark of an image or a file that wasn't downloaded doesn't
+count as something to show, but the one of a type this client doesn't know does.
 
-The last three, and images that can't be had, are also in the pull result's `unrendered` list: one
+Only a missing or null field counts as lost. An empty one is normal, and leaves no mark, except an
+attachment's text and a thinking block's (see the table). A chat that lost nothing is always saved,
+even if it only has images.
+
+A chat that has something to show but came with a part or a message's content missing is saved, with
+the mark, and fetched again by every run until it comes whole.
+
+The last four, and images that can't be had, are also in the pull result's `unrendered` list: one
 entry per conversation, part and type, with a count, and the conversation's uuid in `id`. The
 conversation itself is saved, so it keeps its `created` / `updated` status and isn't in `not_saved`.
-The CLI lists them on stderr and still exits 0. They're reported by the run that renders the conversation, not on every run; the
-placeholder is the lasting record.
+The CLI lists them on stderr and still exits 0. They're reported by the run that renders the
+conversation: on every run while a part of it is missing, and only once for the rest. The placeholder
+is the lasting record.
 
 `project export`, `conversations get` and `project migrate` write the same Markdown. They save
 no images, so each one shows as `[Image not downloaded: name]`, and they don't report what's
@@ -374,7 +387,9 @@ unrendered. `project export` and `project migrate` do name each conversation the
 the CLI writes the rest, lists them on stderr and exits 1; in Python they're in the `not_saved` of
 `export_data` and `migrate_project` (`export` only returns the text). They do the same with a
 knowledge doc that comes without its content, and `project migrate` with a description,
-instructions or memory missing from the answer: none is copied as if it were empty. `project export`
+instructions or memory missing from the answer: none is copied as if it were empty. `project migrate`
+also leaves out and names a conversation that lost content and has nothing else to show, like a pull.
+If images are all it has left, it's left out too, since a migration saves none. `project export`
 fails, and writes nothing, if the description, instructions, memory or controls are missing from the
 answer. An unknown *field* inside a part of a known type isn't noticed.
 
@@ -413,9 +428,10 @@ that gain content are rewritten (and any you edited by hand, as with `--force`),
 and one that fails is tried again next time.
 Each conversation's manifest entry records it (`render_version`).
 
-**Don't run an older version on that mirror afterwards.** It doesn't know the new manifest field,
-so it sets the manifest aside as corrupt, fetches everything again and writes the Markdown
-without the new content. Upgrading again repairs it.
+**Don't run an older version on that mirror afterwards.** It writes the Markdown of what it fetches
+without the new content. If it's from before `render_version`, it doesn't know that manifest field
+either, so it sets the manifest aside as corrupt and fetches everything again. Upgrading again
+repairs it.
 
 ## Development
 

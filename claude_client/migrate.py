@@ -9,7 +9,7 @@ from rich.progress import track
 from ._outcome import FailureCause, ItemKind, NotSaved, PullReport, item_failure, listed_id
 from .client import ClaudeClient
 from .models import DocDict, MigrationResult
-from .render import conversation_filename, conversation_to_markdown
+from .render import conversation_filename, render_conversation
 
 _MEMORY_NAME = "Project Memory (migrated)"
 _EXTENSION = re.compile(r"\.[A-Za-z][A-Za-z0-9]*$")
@@ -96,11 +96,12 @@ def migrate_project(
     the source or came from another source project, or if the name changed hands, say to an
     older conversation that was moved into the project.
 
-    Returns a summary count per category. A conversation that can't be fetched is left out
-    and listed in the result's `not_saved`, unless the error stops the run (an expired
-    token, a Cloudflare block). So is a doc that comes without its content, which would
-    replace a good one in the destination, and a description, instructions or memory missing
-    from the answer (an empty one is normal, and isn't listed). A failed upload always raises.
+    Returns a summary count per category. A conversation that can't be fetched or rendered, or
+    that comes with nothing to show because its content is missing, is left out and listed in
+    the result's `not_saved`, unless the error stops the run (an expired token, a Cloudflare
+    block). So is a doc that comes without its content, which would replace a good one in the
+    destination, and a description, instructions or memory missing from the answer (an empty one
+    is normal, and isn't listed). A failed upload always raises.
 
     Does no org scoping of its own — `source` and `dest` must already be pinned to
     the org that owns their respective project (e.g. via `ClaudeClient.for_project`
@@ -151,13 +152,14 @@ def migrate_project(
         for conv_meta in track(convs, description="Migrating conversations…"):
             uuid = conv_meta["uuid"]
             try:
-                conv = source.conversations.get(uuid)
+                rendered = render_conversation(source.conversations.get(uuid), {})
+                if rendered.came_empty:
+                    raise ValueError("claude.ai sent the conversation without its content")
             except Exception as exc:
                 name = conversation_filename(conv_meta)
                 report.fail(item_failure(ItemKind.CONVERSATION, uuid, name, exc))
                 continue
-            content = conversation_to_markdown(conv)
-            dest.docs.push_content(dest_project_id, content, names[uuid])
+            dest.docs.push_content(dest_project_id, rendered.markdown, names[uuid])
             counts["conversations"] += 1
 
     if include_memory:

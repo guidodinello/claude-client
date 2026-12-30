@@ -25,7 +25,7 @@ from .models import (
 
 # Raise it when conversations already on disk must be rendered again: a pull fetches once
 # every conversation its manifest says was rendered by a lower version.
-RENDER_VERSION = 1
+RENDER_VERSION = 2
 
 ROOT_MESSAGE_UUID = "00000000-0000-4000-8000-000000000000"
 
@@ -54,12 +54,18 @@ class RenderedConversation:
     `unrendered` has no entry for an image that wasn't saved: the markdown has its mark,
     but only the pull knows why it's missing.
 
-    `came_empty` is True if a message came without content and no message has anything to
-    show: the markdown only has marks, so it isn't worth replacing a good copy with.
+    `incomplete` is True if a message, or a part of a known type, came without its content
+    (missing or null, not just empty). Asking for the conversation again may bring it, unlike
+    the rest of what's in `unrendered`.
+
+    `came_empty` is True if, on top of that, nothing else in the conversation has anything to
+    show: the markdown only has marks, of that or of images and files that weren't downloaded,
+    so it isn't worth replacing a good copy with.
     """
 
     markdown: str
     unrendered: UnrenderedCounts
+    incomplete: bool = False
     came_empty: bool = False
 
 
@@ -216,6 +222,7 @@ def _format_knowledge(item: ToolResultItemDict) -> str:
 
 
 def _format_thinking(block: MessageContentDict) -> str:
+    """The block's text, or its summaries. Empty if it has neither."""
     if thinking := block.get("thinking"):
         return f"[Thinking]\n{thinking}"
     summaries = block.get("summaries")
@@ -226,63 +233,89 @@ def _format_thinking(block: MessageContentDict) -> str:
     ]
     if texts:
         return "[Thinking summary]\n" + printable("\n\n".join(texts))
-    return "[Thinking: no text provided]"
+    return ""
 
 
 @dataclass(slots=True)
 class _MessageFormatter:
-    """Formats messages, counting in `unrendered` whatever it doesn't understand."""
+    """
+    Formats messages, counting in `unrendered` whatever it doesn't understand.
+
+    It also notes if anything came without its content (`incomplete`), and if anything is
+    really shown (`has_content`). The mark of a content that isn't there doesn't count, nor
+    does the one of an image or a file that wasn't downloaded.
+    """
 
     saved_images: Mapping[str, str]
     unrendered: UnrenderedCounts = field(default_factory=Counter)
-    sections_shown: int = 0
-    empty_marks: int = 0  # how many of those sections are only the mark of a missing content
+    incomplete: bool = False
+    has_content: bool = False
+    hollow_marks: int = 0  # the marks so far that don't count as something shown
 
     @property
     def came_empty(self) -> bool:
-        return 0 < self.empty_marks == self.sections_shown
+        return self.incomplete and not self.has_content
 
     def format_message(self, msg: ChatMessageDict) -> str:
-        parts = [part for section in self.sections() if (part := section(msg))]
-        self.sections_shown += len(parts)
-        return "\n\n".join(parts)
+        return "\n\n".join(part for section in self.sections() if (part := section(msg)))
 
     def sections(self) -> tuple[Callable[[ChatMessageDict], str], ...]:
         # Pasted text goes first: a code fence left open in the typed text would swallow it.
         return self.format_attachments, self.format_content, self.format_files
 
+    def format_parts[T](
+        self, parts: Iterable[T], format_part: Callable[[T], str], separator: str = "\n\n"
+    ) -> str:
+        """Format and join `parts`, noting if any of them has something to show."""
+        texts = []
+        for part in parts:
+            hollow_before = self.hollow_marks
+            if text := format_part(part):
+                texts.append(text)
+                # A part made of others, one of them hollow, was already noted by those.
+                if self.hollow_marks == hollow_before:
+                    self.has_content = True
+        return separator.join(texts)
+
     def format_attachments(self, msg: ChatMessageDict) -> str:
-        parts = (self.format_attachment(part) for part in _parts(msg.get("attachments")))
-        return "\n\n".join(part for part in parts if part)
+        return self.format_parts(_parts(msg.get("attachments")), self.format_attachment)
 
     def format_content(self, msg: ChatMessageDict) -> str:
         content = msg.get("content")
         if content is None:
             self.unrendered[UnrenderedPart.MESSAGE, MessageGap.WITHOUT_CONTENT] += 1
+            self.incomplete = True
             if text := _text_field(msg, "text"):
+                self.has_content = True
                 return printable(text)
-            self.empty_marks += 1
             return "[Not shown: message without content]"
-        return "\n\n".join(part for block in _parts(content) if (part := self.format_block(block)))
+        return self.format_parts(_parts(content), self.format_block)
 
     def format_files(self, msg: ChatMessageDict) -> str:
-        return "\n\n".join(self.format_file(file) for file in _message_files(msg))
+        return self.format_parts(_message_files(msg), self.format_file)
 
     def format_block(self, block: MessageContentDict) -> str:
         match _text_field(block, "type"):
-            case "text":
-                return block.get("text", "")
-            case "tool_use":
-                return f"[Tool: {block.get('name', '')}]\n{block.get('input', {})}"
-            case "tool_result":
-                result = block.get("content", "")
+            case "text" as kind:
+                if (text := block.get("text")) is None:
+                    return self.without_content(UnrenderedPart.BLOCK, kind)
+                return text
+            case "tool_use" as kind:
+                if (tool_input := block.get("input")) is None:
+                    name = _text_field(block, "name")
+                    return self.without_content(UnrenderedPart.BLOCK, kind, name)
+                return f"[Tool: {block.get('name', '')}]\n{tool_input}"
+            case "tool_result" as kind:
+                if (result := block.get("content")) is None:
+                    return self.without_content(UnrenderedPart.BLOCK, kind)
                 if isinstance(result, list):
-                    result = "\n".join(
-                        part for item in result if (part := self.format_result_item(item))
-                    )
+                    result = self.format_parts(result, self.format_result_item, "\n")
                 return f"[Result]\n{result}" if result else ""
             case "thinking":
-                return _format_thinking(block)
+                if thinking := _format_thinking(block):
+                    return thinking
+                self.hollow_marks += 1
+                return "[Thinking: no text provided]"
             case kind:
                 return self.not_shown(UnrenderedPart.BLOCK, kind)
 
@@ -291,17 +324,20 @@ class _MessageFormatter:
         text = item.get("text") if isinstance(item, dict) else None
         line = ""
         match _text_field(item, "type"):
-            case "text":
-                pass
+            case "text" as kind:
+                if text is None:
+                    line = self.without_content(UnrenderedPart.RESULT_ITEM, kind)
             case "knowledge":
                 line = _format_knowledge(item)
             case "local_resource":
                 name = _text_field(item, "name") or _text_field(item, "file_path")
-                line = _not_downloaded("File", name or "unnamed")
+                line = self.not_downloaded("File", name or "unnamed")
             case "image":
                 line = self.format_image(item)
             case kind if not text:
                 line = self.not_shown(UnrenderedPart.RESULT_ITEM, kind)
+        if text:  # noted here, or the mark of a file next to it would hide it
+            self.has_content = True
         return "\n".join(part for part in (line, text) if part)
 
     def format_attachment(self, attachment: AttachmentDict) -> str:
@@ -311,9 +347,15 @@ class _MessageFormatter:
             return f"{header}\n{_format_fenced(text)}"
         if _text_field(attachment, "file_kind"):
             return ""  # a file: `format_file` shows it
-        if isinstance(attachment, dict) and attachment.get("extracted_content", 0) in ("", None):
-            return f"[Attachment: {_label(name or 'unnamed')}, no text provided]"
-        return self.not_shown(UnrenderedPart.ATTACHMENT, _text_field(attachment, "file_type"), name)
+        kind = _text_field(attachment, "file_type")
+        if isinstance(attachment, dict):
+            match attachment.get("extracted_content"):
+                case None:
+                    return self.without_content(UnrenderedPart.ATTACHMENT, kind, name)
+                case "":
+                    self.hollow_marks += 1
+                    return f"[Attachment: {_label(name or 'unnamed')}, no text provided]"
+        return self.not_shown(UnrenderedPart.ATTACHMENT, kind, name)
 
     def format_file(self, file: ChatFileDict) -> str:
         name = _text_field(file, "file_name")
@@ -321,7 +363,7 @@ class _MessageFormatter:
             case "image":
                 return self.format_image(file)
             case "blob":
-                return _not_downloaded("File", name or "unnamed")
+                return self.not_downloaded("File", name or "unnamed")
             case kind:
                 return self.not_shown(UnrenderedPart.FILE, kind, name)
 
@@ -329,7 +371,11 @@ class _MessageFormatter:
         name = image.get("file_name", "image")
         name = name if isinstance(name, str) else "image"
         path = self.saved_images.get(_text_field(image, "file_uuid"))
-        return f"![{_label(name)}]({path})" if path else _not_downloaded("Image", name)
+        return f"![{_label(name)}]({path})" if path else self.not_downloaded("Image", name)
+
+    def not_downloaded(self, kind: str, name: str) -> str:
+        self.hollow_marks += 1
+        return _not_downloaded(kind, name)
 
     def not_shown(self, part: UnrenderedPart, kind: str, name: str = "") -> str:
         """Count a part this module doesn't understand, and return the mark it leaves."""
@@ -338,21 +384,29 @@ class _MessageFormatter:
         suffix = f" ({_label(name)})" if name else ""
         return f'[Not shown: {part} of type "{kind}"{suffix}]'
 
+    def without_content(self, part: UnrenderedPart, kind: str, name: str = "") -> str:
+        """`not_shown`, for a part of a known type that came without its main field."""
+        self.incomplete = True
+        self.hollow_marks += 1
+        return self.not_shown(part, kind, name)
+
     def format_orphan(self, msg: ChatMessageDict) -> str:
         """
         Format a message no thread leads to, whatever state it's in.
 
         Conversations with a broken one were saved fine before orphans were shown at all,
-        so nothing in it may fail the conversation now. A broken section costs only itself.
+        so nothing in it may fail the conversation now. A broken section costs only itself:
+        what it had shown or counted before it broke doesn't get to the markdown, so it's
+        undone. Not `incomplete`, or the content that is missing would never be asked for again.
         """
         parts = []
         gap = MessageGap.ORPHAN
         for section in self.sections():
+            before = self.unrendered.copy(), self.has_content
             try:
-                part = printable(section(msg))
-                parts.append(part)
-                self.sections_shown += bool(part)
+                parts.append(printable(section(msg)))
             except (AttributeError, TypeError) as exc:
+                self.unrendered, self.has_content = before
                 uuid = printable(_text_field(msg, "uuid"))
                 log_frames(f"message {uuid}: {type(exc).__name__}", exc)
                 parts.append("[Not shown: malformed content]")
@@ -429,9 +483,9 @@ def render_conversation(
     downloaded if its uuid is missing from the map.
 
     Every block, tool result item, attachment, file and message ends up in the markdown,
-    in full or as a mark. Those of an unknown type, the messages without content and the
-    ones no thread leads to (shown in a last section) are also counted in the result's
-    `unrendered`. The guarantee stops there: an unknown field inside a part of a known type
+    in full or as a mark. Those of an unknown type, the ones that came without their content
+    and the messages no thread leads to (shown in a last section) are also counted in the
+    result's `unrendered`. The guarantee stops there: an unknown field inside a part of a known type
     isn't noticed.
     """
     lines: list[str] = []
@@ -481,7 +535,12 @@ def render_conversation(
         lines.append("")
 
     lines.append("")
-    return RenderedConversation("\n".join(lines), formatter.unrendered, formatter.came_empty)
+    return RenderedConversation(
+        "\n".join(lines),
+        formatter.unrendered,
+        incomplete=formatter.incomplete,
+        came_empty=formatter.came_empty,
+    )
 
 
 def conversation_to_markdown(
