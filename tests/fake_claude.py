@@ -101,6 +101,7 @@ class FakeClaude:
         self.token_dies_at: str | None = None
         self.token_is_dead = False
         self.requested: list[str] = []  # every URL asked for, in order
+        self.cookies: list[str] = []  # the Cookie header of each request, in order
         self.timeouts: dict[str, float] = {}  # the one each URL was last asked for with
         self.page_cap = 1000  # the most chats a listing page holds, whatever limit it's asked for
 
@@ -186,21 +187,27 @@ class FakeClaude:
     def serve(self) -> Iterator[Self]:
         with patch("claude_client._transport.requests") as http:
             http.get.side_effect = self._get
-            http.post.side_effect = lambda url, *, data, **_kw: self._answer(url, json.loads(data))
-            http.delete.side_effect = lambda url, **_kw: self._delete(url)
+            http.post.side_effect = self._post
+            http.delete.side_effect = self._delete
             yield self
 
-    def _get(self, url: str, *, timeout: float, **_kw: object) -> FakeResponse:
+    def _get(self, url: str, *, headers: dict, timeout: float, **_kw: object) -> FakeResponse:
+        self.cookies.append(headers["Cookie"])
         self.timeouts[url] = timeout
         return self._answer(url, None)
 
-    def _delete(self, url: str) -> FakeResponse:
+    def _post(self, url: str, *, headers: dict, data: str, **_kw: object) -> FakeResponse:
+        self.cookies.append(headers["Cookie"])
+        return self._answer(url, json.loads(data))
+
+    def _delete(self, url: str, *, headers: dict, **_kw: object) -> FakeResponse:
+        self.cookies.append(headers["Cookie"])
         self.requested.append(url)
         match url.removeprefix("https://claude.ai/api/").split("/"):
             case ["organizations", _, "projects", project, "docs", uuid]:
                 self.docs[project] = [d for d in self.docs[project] if d["uuid"] != uuid]
                 return FakeResponse("", 204)
-        raise AssertionError(f"unexpected DELETE {url}")
+        pytest.fail(f"unexpected DELETE {url}")
 
     def _create_doc(self, project: str, payload: dict) -> FakeResponse:
         doc = {"uuid": f"created-{len(self.requested)}", **payload}
@@ -233,7 +240,7 @@ class FakeClaude:
         if document := re.fullmatch(r"[^/]+/files/([^/]+)/document_pdf", path):
             body = self.file_bodies[document[1]]
             return FakeResponse(body, 200, {"content-type": "application/pdf"})
-        _, org, *rest = path.split("/")
+        org, *rest = path.partition("/")[2].split("/")
         match rest:
             case ["projects"]:
                 return FakeResponse.of([p for p in self.projects.values() if p["org"] == org])
@@ -260,7 +267,7 @@ class FakeClaude:
                 return FakeResponse.of({"memory": "", "controls": []})
             case ["melange", verb]:
                 return self._melange(org, verb, payload or {})
-        raise AssertionError(f"unexpected URL {url}")
+        pytest.fail(f"unexpected URL {url}")  # not an Exception, like the one above
 
     def _page(self, chats: list[dict], query: str) -> tuple[list[dict], bool]:
         """The chats a listing's `limit` and `offset` ask for, and whether there are more."""
