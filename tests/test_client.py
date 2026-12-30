@@ -325,6 +325,27 @@ def test_cloudflare_challenge_error_is_caught_by_except_auth_error(mock_req, cli
         pytest.fail("expected AuthError (as CloudflareChallengeError) to be raised")
 
 
+@pytest.mark.parametrize(
+    ("status", "headers"),
+    [
+        pytest.param(403, {"cf-mitigated": "challenge"}, id="recognised-403"),
+        pytest.param(403, {}, id="unrecognised-403"),
+        pytest.param(429, {"cf-mitigated": "challenge"}, id="429"),
+        pytest.param(503, {"cf-mitigated": "challenge"}, id="503"),
+    ],
+)
+@patch("claude_client._transport.requests")
+def test_cloudflare_challenge_error_carries_the_blocked_status(mock_req, client, status, headers):
+    mock_req.get.return_value = _mock_response({}, status_code=status, headers=headers)
+    with pytest.raises(CloudflareChallengeError) as exc_info:
+        _ = client.org_id
+    assert exc_info.value.status_code == status
+
+
+def test_cloudflare_challenge_error_built_from_a_message_has_no_status():
+    assert CloudflareChallengeError("blocked").status_code is None
+
+
 # -------------------------------------------------------------------- projects
 
 
@@ -651,6 +672,94 @@ def test_docs_push_content_failure_with_existing_doc_leaves_original(mock_req, c
 
     assert mock_req.post.called
     assert not mock_req.delete.called
+
+
+@patch("claude_client._transport.requests")
+def test_docs_create_is_a_single_post(mock_req):
+    client = ClaudeClient(TOKEN, org_id=ORG_ID)
+    mock_req.post.return_value = _mock_response(DOC_FULL, status_code=201)
+
+    doc = client.docs.create(PROJECT_ID, "hello world", "notes.md")
+
+    assert doc == DOC_FULL
+    mock_req.post.assert_called_once()
+    assert mock_req.post.call_args.args[0].endswith(
+        f"/organizations/{ORG_ID}/projects/{PROJECT_ID}/docs"
+    )
+    payload = json.loads(mock_req.post.call_args.kwargs["data"])
+    assert payload == {"file_name": "notes.md", "content": "hello world"}
+    mock_req.get.assert_not_called()
+    mock_req.delete.assert_not_called()
+
+
+# A response body that must never reach an error message.
+BODY = "sentinel-response-body"
+UNREADABLE_BODIES = [
+    pytest.param(json.JSONDecodeError("Expecting value", BODY, 0), id="not-json"),
+    pytest.param(UnicodeDecodeError("utf-8", BODY.encode(), 0, 1, BODY), id="not-utf-8"),
+]
+
+
+def _unreadable_201(error: ValueError | None = None) -> MagicMock:
+    resp = _mock_response(None, status_code=201, text=BODY)
+    resp.json.side_effect = error or json.JSONDecodeError("Expecting value", BODY, 0)
+    return resp
+
+
+@pytest.mark.parametrize("error", UNREADABLE_BODIES)
+@patch("claude_client._transport.requests")
+def test_docs_create_201_with_unreadable_body_says_the_doc_may_exist(mock_req, error):
+    client = ClaudeClient(TOKEN, org_id=ORG_ID)
+    mock_req.post.return_value = _unreadable_201(error)
+
+    with pytest.raises(UploadError, match="201.*the doc may already exist") as exc_info:
+        client.docs.create(PROJECT_ID, "hello world", "notes.md")
+
+    assert BODY not in str(exc_info.value)
+
+
+@patch("claude_client._transport.requests")
+def test_docs_create_2xx_other_than_201_is_an_upload_error_without_the_body(mock_req):
+    client = ClaudeClient(TOKEN, org_id=ORG_ID)
+    mock_req.post.return_value = _mock_response(DOC_FULL, status_code=200, text=BODY)
+
+    with pytest.raises(UploadError, match="200.*the doc may already exist") as exc_info:
+        client.docs.create(PROJECT_ID, "hello world", "notes.md")
+
+    assert BODY not in str(exc_info.value)
+
+
+@patch("claude_client._transport.requests")
+def test_docs_push_content_unreadable_201_leaves_original(mock_req, client):
+    mock_req.get.side_effect = [
+        _mock_response(ORGS_RESPONSE),
+        _mock_response([DOC_META]),
+    ]
+    mock_req.post.return_value = _unreadable_201()
+
+    with pytest.raises(UploadError):
+        client.docs.push_content(PROJECT_ID, "new content", "notes.md")
+
+    mock_req.post.assert_called_once()
+    mock_req.delete.assert_not_called()
+
+
+@patch("claude_client._transport.requests")
+def test_docs_push_many_goes_on_after_an_unreadable_201(mock_req, client, tmp_path):
+    file_a = tmp_path / "a.md"
+    file_b = tmp_path / "b.md"
+    file_a.write_text("content a")
+    file_b.write_text("content b")
+    mock_req.get.side_effect = [
+        _mock_response(ORGS_RESPONSE),
+        _mock_response([]),
+        _mock_response([]),
+    ]
+    mock_req.post.side_effect = [_unreadable_201(), _mock_response(DOC_FULL, status_code=201)]
+
+    results = client.docs.push_many(PROJECT_ID, [file_a, file_b])
+
+    assert results == {"a.md": False, "b.md": True}
 
 
 @patch("claude_client._transport.requests")

@@ -89,6 +89,34 @@ class DocsResource:
 
     # ----------------------------------------------------------------- push
 
+    def create(self, project_id: str, content: str, name: str) -> DocDict:
+        """
+        Create a new doc with a single POST. Scoped to the transport's org.
+
+        It never lists, replaces or deletes the project's docs, so two docs can end up
+        with the same name. Use `push_content` to replace by name; it replaces only the
+        first doc with that name, so any other one stays (remove it with `rm`).
+
+        Raises `UploadError` if the answer is a 2xx other than 201, or a 201 whose body
+        can't be read. The doc may already exist then, so creating it again can leave
+        two.
+        """
+        url = f"{BASE_URL}/organizations/{self._t.org_id}/projects/{project_id}/docs"
+        resp = self._t.post(url, {"file_name": name, "content": content})
+        # The response body stays out of both messages: it can echo the content sent.
+        if resp.status_code != HTTPStatus.CREATED:
+            raise UploadError(
+                f"Upload of '{name}' failed with status {resp.status_code}; "
+                "the doc may already exist"
+            )
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise UploadError(
+                f"Upload of '{name}' answered {resp.status_code} with an unreadable body; "
+                "the doc may already exist"
+            ) from exc
+
     def push_content(self, project_id: str, content: str, name: str) -> DocDict:
         """
         Upsert doc content by name: replaces any existing doc with the same name.
@@ -101,7 +129,7 @@ class DocsResource:
         either way.
         """
         existing = next((d for d in self.list(project_id) if d.get("file_name") == name), None)
-        new_doc = self._create(project_id, content, name)
+        new_doc = self.create(project_id, content, name)
         if existing is not None:
             self.rm(project_id, existing["uuid"])
         return new_doc
@@ -129,14 +157,6 @@ class DocsResource:
                 results[name] = False
                 logger.warning("Failed to push '%s': %s", name, exc)
         return results
-
-    def _create(self, project_id: str, content: str, file_name: str) -> DocDict:
-        """Create a new doc. Scoped to the transport's org."""
-        url = f"{BASE_URL}/organizations/{self._t.org_id}/projects/{project_id}/docs"
-        resp = self._t.post(url, {"file_name": file_name, "content": content})
-        if resp.status_code != HTTPStatus.CREATED:
-            raise UploadError(f"Upload of '{file_name}' failed: {resp.status_code} {resp.text}")
-        return resp.json()
 
     # ----------------------------------------------------------------- pull
 

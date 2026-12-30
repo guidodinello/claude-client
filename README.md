@@ -142,6 +142,9 @@ client.projects.update(project_id, description="New description")
 
 # Docs — push always upserts (replaces any existing doc with the same name)
 client.docs.push(project_id, "notes.md")
+# create is one POST: it never lists, replaces or deletes, so two docs can share a name.
+# UploadError can mean the doc was created anyway; its message says so.
+client.docs.create(project_id, "raw text", "notes.md")
 client.docs.push_content(project_id, "raw text", "notes.md")
 client.docs.push_many(project_id, ["a.md", "b.md"], name_prefix="MyProject__")
 client.docs.rm(project_id, doc_id)

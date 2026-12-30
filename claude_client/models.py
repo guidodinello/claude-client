@@ -36,7 +36,7 @@ class DocDict(TypedDict):
     """
     project_uuid and estimated_token_count are present on list()/get() responses (the
     docs list endpoint, verified live) but NotRequired because the create POST response
-    (`DocsResource._create`) likely omits these server-computed fields.
+    (`DocsResource.create`) likely omits these server-computed fields.
     """
 
     uuid: str

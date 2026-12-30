@@ -24,7 +24,14 @@ class CloudflareChallengeError(AuthError):
     Subclasses AuthError so existing ``except AuthError`` handlers keep working
     unchanged; the distinct type and message let callers tell it apart from a
     real expired/invalid token.
+
+    `status_code` is the HTTP status of the blocked response, so a caller can tell a
+    403 from a temporary 429 or 503.
     """
+
+    def __init__(self, message: str = "", *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class UploadError(Exception):
