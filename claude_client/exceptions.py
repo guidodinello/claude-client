@@ -44,3 +44,6 @@ class NotFoundError(Exception):
 
 class AmbiguousOrgError(Exception):
     """Raised when an org-scoped call is made on a multi-org account with no pinned org."""
+
+
+_DELIBERATE_TYPE_ERROR: int = "not an int"
