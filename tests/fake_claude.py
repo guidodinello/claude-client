@@ -219,7 +219,7 @@ class FakeClaude:
         if document := re.fullmatch(r"[^/]+/files/([^/]+)/document_pdf", path):
             body = self.file_bodies[document[1]]
             return FakeResponse(body, 200, {"content-type": "application/pdf"})
-        _, org, *rest = path.split("/")
+        org, *rest = path.partition("/")[2].split("/")
         match rest:
             case ["projects"]:
                 return FakeResponse.of([p for p in self.projects.values() if p["org"] == org])
@@ -242,7 +242,7 @@ class FakeClaude:
                 return FakeResponse.of({"memory": "", "controls": []})
             case ["melange", verb]:
                 return self._melange(org, verb, payload or {})
-        raise AssertionError(f"unexpected URL {url}")
+        pytest.fail(f"unexpected URL {url}")  # not an Exception, like the one above
 
     def _page(self, chats: list[dict], query: str) -> tuple[list[dict], bool]:
         """The chats a listing's `limit` and `offset` ask for, and whether there are more."""
