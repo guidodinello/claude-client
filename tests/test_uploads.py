@@ -282,18 +282,64 @@ def test_migrate_replaces_the_copy_an_earlier_version_left(
     assert _docs(server) == sorted(expected)
 
 
-def test_the_copy_under_the_new_name_wins_over_one_under_the_old_name(server, client):
+def test_an_untitled_chat_keeps_its_old_doc_even_if_another_has_the_new_name(server, client):
     _add_chat(server, "c1", None)
-    server.add_doc(DEST, "new", "Conversation - Untitled", content="as it was")
-    server.add_doc(DEST, "old", "Conversation - None", content="left alone")
+    server.add_doc(DEST, "old", "Conversation - None", content="as it was")
+    server.add_doc(DEST, "other", "Conversation - Untitled", content="left alone")
     expected = [
-        ("Conversation - None", "left alone"),
-        ("Conversation - Untitled", _markdown(server, "c1")),
+        ("Conversation - None", _markdown(server, "c1")),
+        ("Conversation - Untitled", "left alone"),
     ]
 
     _migrate(client)
 
     assert _docs(server) == expected
+
+
+def _migrated_before_with_one_titled_untitled(server, untitled: str | None) -> None:
+    """An older untitled chat and a newer one titled "Untitled", as an earlier version left them."""
+    old_name = "Conversation - None" if untitled is None else "Conversation - "
+    _add_chat(server, "c1", untitled, "t1")
+    _add_chat(server, "c2", "Untitled", "t2")
+    server.add_doc(DEST, "old-1", old_name, content="c1 as it was")
+    server.add_doc(DEST, "old-2", "Conversation - Untitled", content="c2 as it was")
+
+
+@pytest.mark.parametrize("untitled", ["", None], ids=["empty", "null"])
+def test_migrate_leaves_a_chat_titled_untitled_its_old_doc(server, client, untitled):
+    _migrated_before_with_one_titled_untitled(server, untitled)
+    old_name = "Conversation - None" if untitled is None else "Conversation - "
+    expected = [
+        (old_name, _markdown(server, "c1")),
+        ("Conversation - Untitled", _markdown(server, "c2")),
+    ]
+
+    _migrate(client)
+
+    assert _docs(server) == expected
+
+    _migrate(client)
+
+    assert _docs(server) == expected
+
+
+@pytest.mark.parametrize("failing_run", [1, 2])
+def test_the_copy_of_a_chat_titled_untitled_survives_its_failed_download(
+    server, client, failing_run
+):
+    _migrated_before_with_one_titled_untitled(server, None)
+    for _ in range(failing_run - 1):
+        _migrate(client)
+    before = dict(_docs(server))["Conversation - Untitled"]
+    server.faults["chat_conversations/c2"] = status(500)
+
+    result = _migrate(client)
+
+    assert [item.id for item in result.not_saved] == ["c2"]
+    assert _docs(server) == [
+        ("Conversation - None", _markdown(server, "c1")),
+        ("Conversation - Untitled", before),
+    ]
 
 
 @pytest.mark.parametrize("untitled_is_older", [True, False], ids=["older", "newer"])

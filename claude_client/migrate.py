@@ -72,19 +72,27 @@ def _choose_names(
     return names
 
 
-def _keep_old_names(
-    names: dict[str, str], old_names: Mapping[str, str], at_dest: Sequence[DocDict]
-) -> None:
+def _choose_names_over_old_copies(
+    wanted: Sequence[tuple[str, str, str]],
+    wanted_before: Sequence[tuple[str, str, str]],
+    at_dest: Sequence[DocDict],
+) -> dict[str, str]:
     """
-    Keep an item's old name, in `names`, if the destination has its copy under that one and
-    nothing under the new name, so it's replaced and not left as a second copy. A name another
-    item of this run was given is that item's.
+    `_choose_names`, for a destination an earlier version may have migrated into.
+
+    An item whose doc is there under its old name keeps it, so it's replaced and not left as a
+    second copy, unless another item of this run has that name. Those are settled first, so
+    that the rest can't take each other's docs because of a name they no longer need.
     """
     there = {doc.get("file_name") for doc in at_dest}
-    claimed = set(names.values())
-    for uuid, old in old_names.items():
-        if old in there and names[uuid] not in there and old not in claimed:
-            names[uuid] = old
+    claimed = set(_choose_names(wanted, at_dest).values())
+    kept = {
+        uuid: old
+        for uuid, old in _choose_names(wanted_before, at_dest).items()
+        if old in there and old not in claimed
+    }
+    rest = [item for item in wanted if item[0] not in kept]
+    return _choose_names(rest, at_dest) | kept
 
 
 def migrate_project(
@@ -156,9 +164,7 @@ def migrate_project(
         memory_names = _appended_names(source_project_id, _MEMORY_NAME)
         wanted.append(memory_names)
         wanted_before.append(memory_names)
-    at_dest = dest.docs.list(dest_project_id)
-    names = _choose_names(wanted, at_dest)
-    _keep_old_names(names, _choose_names(wanted_before, at_dest), at_dest)
+    names = _choose_names_over_old_copies(wanted, wanted_before, dest.docs.list(dest_project_id))
 
     if description is not None or instructions is not None:
         # The API rejects a PUT with no fields ("must update at least one field"),
