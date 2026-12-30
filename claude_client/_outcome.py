@@ -264,7 +264,7 @@ class PullReport(dict[str, str]):
         """
         try:
             yield
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - one item's error; item_failure re-raises a stop
             self.fail(item_failure(kind, id, name, exc), status=status)
 
 

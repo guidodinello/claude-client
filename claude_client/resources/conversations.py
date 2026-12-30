@@ -276,7 +276,7 @@ class ConversationsResource:
                     fetched.saved[file_uuid] = existing
                     continue
                 relpath = self._download_attachment(image, out, stem)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - one image's error; item_failure re-raises a stop
                 failure = item_failure(ItemKind.IMAGE, file_uuid, stem, exc)
                 if not uploaded and is_refused_for_good(exc):
                     fetched.unrendered[UnrenderedPart.IMAGE, _IMAGE_TYPE] += 1

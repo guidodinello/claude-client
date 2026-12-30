@@ -315,7 +315,7 @@ class ProjectsResource:
         project_file_error: Exception | None = None
         try:
             project_report[_PROJECT_FILE] = self._save_project_file(project_id, project, name, out)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - project.md only; item_failure re-raises a stop
             project_report.fail(item_failure(ItemKind.PROJECT, project_id, _PROJECT_FILE, exc))
             project_file_error = exc
 
@@ -485,7 +485,7 @@ class ProjectsResource:
                         files=files,
                         project_report=project_report,
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - one project's error; item_failure re-raises
                     project_report.fail(item_failure(ItemKind.PROJECT, uuid, name, exc))
                     error = exc
                 results[name] = ProjectPullResult(

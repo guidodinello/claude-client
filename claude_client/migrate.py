@@ -155,7 +155,7 @@ def migrate_project(
                 rendered = render_conversation(source.conversations.get(uuid), {})
                 if rendered.came_empty:
                     raise ValueError("claude.ai sent the conversation without its content")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - one chat's error; item_failure re-raises a stop
                 name = conversation_filename(conv_meta)
                 report.fail(item_failure(ItemKind.CONVERSATION, uuid, name, exc))
                 continue
