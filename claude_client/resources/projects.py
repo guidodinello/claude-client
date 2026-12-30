@@ -71,7 +71,7 @@ def _project_metadata(
     )
 
 
-def _project_name(project: ProjectDict, uuid: str) -> str:
+def project_name(project: ProjectDict, uuid: str) -> str:
     """The project's name, or its uuid if claude.ai sent none. An empty name stays empty."""
     name = project.get("name")
     return name if isinstance(name, str) else uuid
@@ -98,7 +98,7 @@ def _resolve_project_slugs(
     then with the start of the uuid, then with all of it. Uuids start with the time, so two
     projects made together have the same start.
     """
-    names = {(uuid := listed_id(project)): _project_name(project, uuid) for _, project in projects}
+    names = {(uuid := listed_id(project)): project_name(project, uuid) for _, project in projects}
     resolved: dict[str, str] = {}
     for uuid, entry in previous.items():
         if uuid in names and entry.filename not in resolved.values():
@@ -248,7 +248,7 @@ class ProjectsResource:
         docs = self._docs.list(project_id)
 
         export = _project_metadata(
-            project_id, project.get("name", ""), project, self._memory.get(project_id)
+            project_id, project_name(project, project_id), project, self._memory.get(project_id)
         )
 
         report = PullReport()
@@ -308,7 +308,7 @@ class ProjectsResource:
         out.mkdir(parents=True, exist_ok=True)
 
         project = self.get(project_id)
-        name = _project_name(project, project_id)
+        name = project_name(project, project_id)
         # Progress parses labels as markup and prints them: a name like "[/x]", or one that
         # isn't valid text, would crash the display and with it the whole run.
         label = escape(printable(name))
@@ -465,7 +465,7 @@ class ProjectsResource:
             for org_id, project in projects:
                 resource = scoped.setdefault(org_id, self._scoped(org_id))
                 uuid = project["uuid"]
-                name = _project_name(project, uuid)
+                name = project_name(project, uuid)
                 slug = slugs[uuid]
                 docs, conversations, files = PullReport(), PullReport(), PullReport()
                 project_report = PullReport()

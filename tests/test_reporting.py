@@ -1308,6 +1308,25 @@ def test_export_names_the_chat_it_could_not_fetch(server, client, failure):
     assert "kept words" in client.projects.export(P)
 
 
+@pytest.mark.parametrize(
+    ("name", "title"),
+    [({"name": None}, f"# {P}"), ({}, f"# {P}"), ({"name": ""}, "# ")],
+    ids=["null", "missing", "empty"],
+)
+def test_export_and_pull_give_a_project_without_a_name_the_same_title(
+    server, client, tmp_path, name, title
+):
+    server.add_project(P)
+    del server.projects[P]["name"]
+    server.projects[P].update(name)
+
+    exported = client.projects.export(P)
+    client.projects.pull(P, tmp_path)
+
+    assert exported.splitlines()[0] == title
+    assert (tmp_path / "project.md").read_text(encoding="utf-8").splitlines()[0] == title
+
+
 def test_cli_export_writes_what_it_has_and_exits_one(server, tmp_path, monkeypatch, capsys):
     _two_chats_one_broken(server, status(500))
 
