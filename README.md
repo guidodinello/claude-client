@@ -275,13 +275,14 @@ What it can't tell apart:
 `docs.pull`, `conversations.pull`, `conversations.pull_standalone` and `memory.pull` return a
 `PullReport`: a dict of name to status, plus `not_saved`, a list of `NotSaved` with the
 remote id and the reason. `projects.pull` and `projects.pull_all` results carry the same
-`not_saved` list for everything under them.
+`not_saved` list for everything under them. The one of `pull_all` starts with the organizations
+that were skipped, which are also in its `orgs`.
 
 | Status | Meaning |
 |---|---|
 | `created`, `updated`, `unchanged` | Saved: the local file matches the web |
 | `deleted` | Removed locally by `prune=True`, because it's gone on the web |
-| `not_saved` | A doc, conversation, project file or `project.md` that failed, a project's files listing (`files/`) that failed, or a memory org whose listing is gone (404) though it had entries before |
+| `not_saved` | A doc, conversation, project file or `project.md` that failed, a project's files listing (`files/`) that failed, or a memory org whose listing is gone (404) though it had entries before, or [an organization that was skipped](#an-organization-that-looks-different) |
 | `content_missing` | A doc the server listed without its content |
 | `failed` | An image or a memory file that failed |
 | `rejected` | A memory file with an unsafe path |
@@ -315,7 +316,8 @@ the old `project.md` is kept. In `pull_all` that project gets `ok=False`, with t
 
 If the account has no organization with chats, `pull_all` and `pull_standalone` write and delete
 nothing. Over a folder that already has a backup that's suspicious, so they raise `NotFoundError`
-(the CLI exits 1). Otherwise they log a warning and return an empty result.
+(the CLI exits 1). Otherwise they log a warning and return a result with nothing pulled, which only
+names the organizations that should have been there (see below).
 
 A manifest entry whose file name points outside its folder, also through a link, is ignored, and a
 copy of the manifest is kept as `.claude-pull-manifest.json.corrupt`.
@@ -326,10 +328,35 @@ but doesn't send them counts as failed, so nothing is pruned by mistake. (The st
 raises if a full page brings nothing new, for the same reason.) In `pull_all` that project
 gets `ok=False` and the others go on; `project pull` and `projects.pull` raise.
 
-Any of these listings, and the ones of projects and memory files, also fails if it doesn't come as
-a list, or if the memory one says there are more. Nothing is deleted because of it: only an empty
-list means that everything is gone from the web. A warning in the log says which listing or key was
-wrong, without quoting the answer.
+Any of these listings, and the ones of organizations, projects and memory files, also fails if it
+doesn't come as a list, or if the memory one says there are more. Nothing is deleted because of it:
+only an empty list means that everything is gone from the web. A warning in the log says which
+listing or key was wrong, without quoting the answer.
+
+### An organization that looks different
+
+Only the organizations with chat are pulled: claude.ai says which in their `capabilities`. The
+account-wide pulls (`pull_all`, `pull_standalone` and `memory.pull`) skip the others without asking
+them for anything. Nothing of a skipped one is deleted, and the rest is pulled and pruned as usual.
+It's reported, with or without `prune`, if it should have been there:
+
+| The organization | Reported as |
+|---|---|
+| Its `capabilities` are missing, or aren't a list | `organization <id>: malformed (capabilities)` |
+| It has no chat, but it was pulled into this folder before | `organization <id>: listing gone (no chat)` |
+| It has no chat, and was never pulled here | Not reported: it's normal, like one only for the API |
+| It's no longer on the account | Not reported: `prune` deletes what it had, like anything gone from the web |
+
+To know where each item came from, `pull_all` and `pull_standalone` keep a `.claude-pull-orgs.json`
+next to the manifest, with the ids that each organization listed. For an item that's gone from the
+web and isn't in that file (it went before the file existed, or the file was deleted or damaged),
+`prune` can't tell. While any organization is skipped, even one that never had chat, the item is kept
+with a warning in the log. It's deleted once none is skipped.
+
+If an organization loses chat for good, it's reported by every run. To stop that, delete
+`.claude-pull-orgs.json` in both folders, and the organization's folder in the memory one. The next
+run writes the file again without it. Its projects and chats stay on disk, with a warning in the log
+when pruning, until you delete them by hand.
 
 ### Names on disk
 
@@ -427,6 +454,11 @@ pull after upgrading, though they didn't change on the web. No `--force` is need
 that gain content are rewritten (and any you edited by hand, as with `--force`), none is renamed,
 and one that fails is tried again next time.
 Each conversation's manifest entry records it (`render_version`).
+
+The first account-wide pull also adds a `.claude-pull-orgs.json` to the folder of the projects and to
+the one of the standalone chats (see [An organization that looks
+different](#an-organization-that-looks-different)). It changes no other file, and older versions
+ignore it.
 
 **Don't run an older version on that mirror afterwards.** It writes the Markdown of what it fetches
 without the new content. If it's from before `render_version`, it doesn't know that manifest field

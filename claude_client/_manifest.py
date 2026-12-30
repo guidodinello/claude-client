@@ -108,7 +108,7 @@ def load(directory: Path) -> dict[str, ManifestEntry]:
     return entries
 
 
-def _has_a_backup(directory: Path) -> bool:
+def has_a_backup(directory: Path) -> bool:
     """
     True if something was pulled into `directory` before. Only looks: unlike `load`, it
     leaves a corrupt manifest where it is, and counts it, since something wrote it.
@@ -129,7 +129,7 @@ def check_no_orgs(directory: Path) -> None:
     Either way the pull must end there. Going on would read as "everything was deleted".
     """
     problem = "This account has no organization with chats"
-    if _has_a_backup(directory):
+    if has_a_backup(directory):
         raise NotFoundError(f"{problem}, but {directory} has a backup. Nothing was changed.")
     logger.warning("%s: nothing to pull into %s", problem, directory)
 

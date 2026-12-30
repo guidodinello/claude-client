@@ -9,6 +9,7 @@ from curl_cffi.requests.exceptions import Timeout
 
 from claude_client import AuthError, ClaudeClient, cli, migrate_project
 from claude_client._manifest import MANIFEST_NAME
+from claude_client._org_record import RECORD_NAME
 from claude_client.render import render_conversation
 
 from .fake_claude import (
@@ -102,7 +103,7 @@ def test_a_chat_on_disk_gets_its_missing_content_once(server, client, tmp_path):
     assert second == {"chat-c1.md": "unchanged"}
     assert server.chat_requests() == ["c1"]
     assert "pasted words" in (tmp_path / "chat-c1.md").read_text()
-    assert {p.name for p in tmp_path.iterdir()} == {"chat-c1.md", MANIFEST_NAME}
+    assert {p.name for p in tmp_path.iterdir()} == {"chat-c1.md", MANIFEST_NAME, RECORD_NAME}
 
 
 def test_a_failed_repair_keeps_the_copy_and_is_retried(server, client, tmp_path):

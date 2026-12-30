@@ -8,7 +8,7 @@ from logger import get_logger
 from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
-from .. import _manifest
+from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have
 from .._files import save_text
 from .._outcome import (
@@ -429,20 +429,32 @@ class ProjectsResource:
         directory name (e.g. same name in different orgs) are disambiguated with a
         uuid suffix so neither's pull overwrites the other's mirror.
 
+        An org whose capabilities can't be read, or that was pulled here before and has no chat
+        now, isn't pulled. It's in the result's `orgs` and `not_saved`, and nothing of it is
+        pruned (see `_org_record`).
+
         If the account has no chat-capable org, nothing is written or pruned: it raises
-        NotFoundError if `out_dir` has a backup already, else it warns and returns empty.
+        NotFoundError if `out_dir` has a backup already, else it warns and returns no projects.
         """
         out_root = Path(out_dir)
-        if not self._t.chat_capable_org_ids():
+        orgs = self._t.account_orgs
+        if not orgs.with_chat:
             _manifest.check_no_orgs(out_root)
-            return AccountPullResult()
+        results = AccountPullResult()
+        recorded = _org_record.load(out_root)
+        _org_record.report_missing(results.orgs, orgs, recorded)
+        if not orgs.with_chat:
+            return results
         projects = self.list()
         out_root.mkdir(parents=True, exist_ok=True)
         previous = _manifest.load(out_root)
         slugs = _resolve_project_slugs(projects, previous)
+        listed: dict[str, set[str]] = {org_id: set() for org_id in orgs.with_chat}
+        for org_id, project in projects:
+            listed[org_id].add(project["uuid"])
+        _org_record.save(out_root, recorded, listed, orgs, previous.keys())
 
         scoped: dict[str, ProjectsResource] = {}
-        results = AccountPullResult()
         # uuids confirmed present this run — see docs.py::pull for why this is kept
         # separate from what gets saved.
         entries: dict[str, _manifest.ManifestEntry] = {}
@@ -489,6 +501,8 @@ class ProjectsResource:
                 results.projects.append(results[name])
                 progress.advance(overall)
 
+        if prune:
+            entries |= _org_record.entries_to_keep(out_root, previous, listed, recorded, orgs)
         to_save = {**previous, **entries}
         if prune:
             for uuid, slug in _manifest.prune_targets(previous, entries):
