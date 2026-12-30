@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from http import HTTPStatus
+from typing import Any
 
 from curl_cffi.requests.exceptions import RequestException
 from logger import get_logger
@@ -268,7 +269,7 @@ class PullReport(dict[str, str]):
             self.fail(item_failure(kind, id, name, exc), status=status)
 
 
-def listed_id(entry: Mapping, key: str = "uuid") -> str:
+def listed_id(entry: Mapping[str, Any], key: str = "uuid") -> str:
     """
     The id of an entry in a remote listing.
 

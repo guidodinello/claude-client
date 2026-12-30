@@ -104,7 +104,7 @@ def _project_show(args: argparse.Namespace) -> None:
     print(f"Description: {project.get('description', '')}")
     print(f"Instructions: {project.get('prompt_template', '')}")
     if is_archived(project):
-        print(f"Archived: {project['archived_at']}")
+        print(f"Archived: {project.get('archived_at')}")
 
 
 def _project_export(args: argparse.Namespace) -> None:

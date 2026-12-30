@@ -50,7 +50,7 @@ def _memory_is_frozen(memory_data: MemoryDict) -> bool:
 
 
 def _project_metadata(
-    project_id: str, name: str, project: ProjectDict, memory_data: MemoryDict
+    project_id: str, name: str | None, project: ProjectDict, memory_data: MemoryDict
 ) -> ProjectExport:
     """
     What a project.md holds: a project without its docs and conversations.

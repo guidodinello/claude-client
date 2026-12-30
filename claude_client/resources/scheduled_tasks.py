@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from .._transport import BASE_URL, Transport
 
 
@@ -16,7 +18,7 @@ class ScheduledTasksResource:
     def __init__(self, transport: Transport) -> None:
         self._t = transport
 
-    def run(self, task_id: str) -> dict:
+    def run(self, task_id: str) -> dict[str, Any]:
         """
         Run a scheduled task immediately — the "Ejecutar ahora" button.
 
