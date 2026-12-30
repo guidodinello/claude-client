@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import shutil
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -23,15 +24,10 @@ from .._outcome import (
     stops_run,
 )
 from .._transport import BASE_URL, CLAUDE_ORIGIN, Transport
-from ..models import (
-    ChatFileDict,
-    ConversationDetailDict,
-    ConversationDict,
-    Page,
-    ToolResultItemDict,
-)
+from ..models import ConversationDetailDict, ConversationDict, Page
 from ..render import (
     RENDER_VERSION,
+    DownloadableImage,
     UnrenderedCounts,
     conversation_filename,
     is_downloadable,
@@ -55,7 +51,7 @@ _IMAGE_TYPE = "image"
 _IMAGE_MEDIA_PREFIX = "image/"
 
 
-def _attachment_stem(conv_uuid: str, image: ChatFileDict | ToolResultItemDict) -> str:
+def _attachment_stem(conv_uuid: str, image: DownloadableImage) -> str:
     """
     Relative path (to the pulled dir) of a saved image, minus its extension.
 
@@ -220,9 +216,7 @@ class ConversationsResource:
         must_be_list(messages, "the conversation's messages")
         return conv
 
-    def _download_attachment(
-        self, image: ChatFileDict | ToolResultItemDict, out: Path, stem: str
-    ) -> str:
+    def _download_attachment(self, image: DownloadableImage, out: Path, stem: str) -> str:
         """
         Download an image's preview and save it as `stem` + an extension from the
         response's content-type. Returns the saved relative path. Raises for an answer that
@@ -264,9 +258,9 @@ class ConversationsResource:
         ]
         tried: set[str] = set()
         for image, uploaded in images:
-            file_uuid = image.get("file_uuid")
-            if not is_downloadable(image) or file_uuid in tried:
+            if not is_downloadable(image) or image["file_uuid"] in tried:
                 continue
+            file_uuid = image["file_uuid"]
             tried.add(file_uuid)
             stem = f"{ATTACHMENTS_DIR}/{conversation_id}/{file_uuid}"
             try:
@@ -276,7 +270,7 @@ class ConversationsResource:
                     fetched.saved[file_uuid] = existing
                     continue
                 relpath = self._download_attachment(image, out, stem)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - one image's error; item_failure re-raises a stop
                 failure = item_failure(ItemKind.IMAGE, file_uuid, stem, exc)
                 if not uploaded and is_refused_for_good(exc):
                     fetched.unrendered[UnrenderedPart.IMAGE, _IMAGE_TYPE] += 1
@@ -570,7 +564,8 @@ class ConversationsResource:
             )
         return report
 
-    def list_standalone(self) -> list[ConversationDict]:
+    # `builtins.`: after `def list` above, mypy reads a plain `list` as that method.
+    def list_standalone(self) -> builtins.list[ConversationDict]:
         """
         Every conversation in this org NOT in a project.
 

@@ -3,6 +3,7 @@
 import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 from rich.progress import track
 
@@ -15,11 +16,11 @@ _MEMORY_NAME = "Project Memory (migrated)"
 _EXTENSION = re.compile(r"\.[A-Za-z][A-Za-z0-9]*$")
 
 
-def _oldest_first(listing: Sequence[Mapping]) -> list[Mapping]:
+def _oldest_first(listing: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return sorted(listing, key=lambda item: (item.get("created_at") or "", listed_id(item)))
 
 
-def _doc_names(doc: Mapping) -> tuple[str, str, str]:
+def _doc_names(doc: Mapping[str, Any]) -> tuple[str, str, str]:
     """A doc's uuid, the name it has, and that name with its uuid before the extension."""
     uuid = listed_id(doc)
     name = doc.get("file_name") or uuid
@@ -155,7 +156,7 @@ def migrate_project(
                 rendered = render_conversation(source.conversations.get(uuid), {})
                 if rendered.came_empty:
                     raise ValueError("claude.ai sent the conversation without its content")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - one chat's error; item_failure re-raises a stop
                 name = conversation_filename(conv_meta)
                 report.fail(item_failure(ItemKind.CONVERSATION, uuid, name, exc))
                 continue

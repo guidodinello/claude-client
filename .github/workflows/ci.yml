@@ -1,5 +1,5 @@
 # Baseline CI for a small/single-package Python repo — enforces ruff format,
-# ruff lint, and pytest as a required gate, since pre-commit itself only runs
+# ruff lint, pyright and pytest as a required gate, since pre-commit itself only runs
 # locally and CI is the only place a required check can actually enforce it.
 # Not a strict mirror of .pre-commit-config.yaml: that file pins
 # ruff-pre-commit's rev independently of uv.lock, so the ruff version (and
@@ -55,6 +55,9 @@ jobs:
 
       - name: ruff lint
         run: uv run ruff check .
+
+      - name: pyright
+        run: uv run pyright
 
       # Hook envs live in ~/.cache/pre-commit, outside setup-uv's cache.
       # pre-commit rebuilds an env whose interpreter has since changed.

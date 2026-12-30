@@ -9,6 +9,7 @@ import os
 from dataclasses import dataclass
 from functools import cached_property
 from http import HTTPStatus
+from typing import Any
 
 from curl_cffi import requests
 from logger import get_logger
@@ -213,7 +214,7 @@ class Transport:
         resp.raise_for_status()
         return resp
 
-    def post(self, url: str, payload: dict) -> requests.Response:
+    def post(self, url: str, payload: dict[str, Any]) -> requests.Response:
         resp = requests.post(
             url,
             headers=self._headers(),
@@ -225,7 +226,7 @@ class Transport:
         resp.raise_for_status()
         return resp
 
-    def put(self, url: str, payload: dict) -> requests.Response:
+    def put(self, url: str, payload: dict[str, Any]) -> requests.Response:
         resp = requests.put(
             url,
             headers=self._headers(),
@@ -315,7 +316,7 @@ class Transport:
         if self._pinned_org_id is not None:
             return self._pinned_org_id
         org_ids = self.account_orgs.with_chat
-        if not org_ids:
+        if len(org_ids) == 0:
             raise ValueError("No org found with 'chat' or 'claude_pro' capabilities.")
         if len(org_ids) > 1:
             raise AmbiguousOrgError(

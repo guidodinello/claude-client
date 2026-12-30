@@ -9,6 +9,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from typing import Any, NotRequired, TypedDict, TypeGuard
 from urllib.parse import quote
 
 from ._outcome import MessageGap, UnrenderedPart, log_frames, printable
@@ -72,6 +73,14 @@ class RenderedConversation:
 # ---------------------------------------------------------------- files and images
 
 
+class DownloadableImage(TypedDict):
+    """An image that `is_downloadable` accepted: it has what a download needs."""
+
+    file_uuid: str
+    preview_url: str
+    file_name: NotRequired[str]
+
+
 def _text_field(part: object, key: str) -> str:
     """`part[key]` if it's a string, else an empty one."""
     value = part.get(key) if isinstance(part, dict) else None
@@ -92,7 +101,7 @@ def is_safe_file_uuid(uuid: str) -> bool:
     return bool(_SAFE_FILE_UUID.fullmatch(uuid))
 
 
-def is_downloadable(image: ChatFileDict | ToolResultItemDict) -> bool:
+def is_downloadable(image: ChatFileDict | ToolResultItemDict) -> TypeGuard[DownloadableImage]:
     """True if the image has a preview that is safe to ask claude.ai for, and to save."""
     return is_safe_address(_text_field(image, "preview_url")) and is_safe_file_uuid(
         _text_field(image, "file_uuid")
@@ -106,7 +115,7 @@ def plain_type(kind: object) -> str:
     return _UNKNOWN_TYPE
 
 
-def _parts(value: object) -> list:
+def _parts(value: object) -> list[Any]:
     """
     A message's list of parts, empty if there is nothing in `value`.
 
@@ -122,6 +131,11 @@ def _parts(value: object) -> list:
 
 def _is_uploaded_image(file: object) -> bool:
     return _text_field(file, "file_kind") == _IMAGE_KIND
+
+
+def _can_replace(new: ChatFileDict, known: ChatFileDict) -> bool:
+    """True if `new` can be downloaded and `known`, the same file, can't."""
+    return is_downloadable(new) and not is_downloadable(known)
 
 
 def _message_files(msg: ChatMessageDict) -> list[ChatFileDict]:
@@ -142,9 +156,7 @@ def _message_files(msg: ChatMessageDict) -> list[ChatFileDict]:
                 continue
             identity = _text_field(file, "file_uuid") or (key, position)
             # The same image can be listed with a preview under one key and not another.
-            if identity not in files or (
-                is_downloadable(file) and not is_downloadable(files[identity])
-            ):
+            if identity not in files or _can_replace(file, files[identity]):
                 files[identity] = file
     return list(files.values())
 
@@ -160,8 +172,9 @@ def tool_images(msg: ChatMessageDict) -> list[ToolResultItemDict]:
     return [
         item
         for block in (content if isinstance(content, list) else [])
-        if _text_field(block, "type") == "tool_result" and isinstance(block.get("content"), list)
-        for item in block["content"]
+        if _text_field(block, "type") == "tool_result"
+        and isinstance(result := block.get("content"), list)
+        for item in result
         if _text_field(item, "type") == _IMAGE_KIND
     ]
 

@@ -13,6 +13,7 @@ import shutil
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from logger import get_logger
 
@@ -134,14 +135,14 @@ def check_no_orgs(directory: Path) -> None:
     logger.warning("%s: nothing to pull into %s", problem, directory)
 
 
-def _entry_from_json(raw: dict) -> ManifestEntry:
+def _entry_from_json(raw: dict[str, Any]) -> ManifestEntry:
     entry = ManifestEntry(**raw)
     if entry.attachments is None:
         return entry
     return replace(entry, attachments=tuple(entry.attachments))
 
 
-def _entry_to_json(entry: ManifestEntry) -> dict:
+def _entry_to_json(entry: ManifestEntry) -> dict[str, Any]:
     # Omit unset fields so docs/projects manifests stay byte-identical to what they were
     # before those fields existed (they're committed in git-versioned backups).
     return {key: value for key, value in asdict(entry).items() if value is not None}
