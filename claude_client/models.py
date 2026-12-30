@@ -269,14 +269,15 @@ class ProjectExport:
     controls: list[str] = field(default_factory=list)
     docs: list[DocDict] = field(default_factory=list)
     conversations: list[ConversationDetailDict] = field(default_factory=list)
-    # The conversations that couldn't be fetched, so they aren't in `conversations`.
+    # The conversations that couldn't be fetched and the docs that came without their content:
+    # they aren't in `conversations` or `docs`.
     not_saved: list[NotSaved] = field(default_factory=list)
 
 
 class MigrationResult(dict[str, int]):
     """
-    What `migrate_project` copied: `{category: count}`, plus `not_saved` for the
-    conversations it couldn't fetch, which aren't in the destination.
+    What `migrate_project` copied: `{category: count}`, plus `not_saved` for what it didn't:
+    the conversations it couldn't fetch, and a doc or a memory that came without its content.
     """
 
     def __init__(self) -> None:

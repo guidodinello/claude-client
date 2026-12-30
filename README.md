@@ -270,8 +270,9 @@ A failed listing of a project's uploaded files is one `not_saved` item too. The 
 conversations are saved, and nothing in its `files/` is touched.
 
 If a project's `project.md` or the memory in it (`/memory`) fails, that's one `not_saved` item
-named `project.md`. Its docs, conversations and files are still pulled, and the old `project.md`
-is kept. In `pull_all` that project gets `ok=False`, with the exception in `error`;
+named `project.md`. So is an answer without its description, instructions, memory or controls;
+one that has them empty is saved as usual. Its docs, conversations and files are still pulled, and
+the old `project.md` is kept. In `pull_all` that project gets `ok=False`, with the exception in `error`;
 `projects.pull` returns its result instead of raising, and `project pull` exits 1.
 
 If the account has no organization with chats, `pull_all` and `pull_standalone` write and delete
@@ -286,6 +287,11 @@ what comes after that in the project isn't pulled. A conversations listing that 
 but doesn't send them counts as failed, so nothing is pruned by mistake. (The standalone listing
 raises if a full page brings nothing new, for the same reason.) In `pull_all` that project
 gets `ok=False` and the others go on; `project pull` and `projects.pull` raise.
+
+Any of these listings, and the ones of projects and memory files, also fails if it doesn't come as
+a list, or if the memory one says there are more. Nothing is deleted because of it: only an empty
+list means that everything is gone from the web. A warning in the log says which listing or key was
+wrong, without quoting the answer.
 
 ### Names on disk
 
@@ -329,8 +335,11 @@ placeholder is the lasting record.
 no images, so each one shows as `[Image not downloaded: name]`, and they don't report what's
 unrendered. `project export` and `project migrate` do name each conversation they couldn't fetch:
 the CLI writes the rest, lists them on stderr and exits 1; in Python they're in the `not_saved` of
-`export_data` and `migrate_project` (`export` only returns the text). An unknown *field* inside a
-part of a known type isn't noticed.
+`export_data` and `migrate_project` (`export` only returns the text). They do the same with a
+knowledge doc that comes without its content, and `project migrate` with a memory that's missing
+from the answer: neither is copied as if it were empty. `project export` fails, and writes nothing,
+if the description, instructions, memory or controls are missing from the answer. An unknown
+*field* inside a part of a known type isn't noticed.
 
 ### A project's uploaded files
 

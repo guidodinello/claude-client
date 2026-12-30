@@ -1,7 +1,7 @@
 """A small in-memory claude.ai, so tests describe remote state instead of response order.
 
-`FakeClaude` answers the endpoints a pull uses, by URL. `faults` maps a URL fragment to
-what the server does instead: an exception to raise, or a `FakeResponse` to return.
+`FakeClaude` answers the endpoints a pull or a migration uses, by URL. `faults` maps a URL
+fragment to what the server does instead: an exception to raise, or a `FakeResponse` to return.
 """
 
 import json
@@ -188,6 +188,7 @@ class FakeClaude:
         with patch("claude_client._transport.requests") as http:
             http.get.side_effect = self._get
             http.post.side_effect = self._post
+            http.delete.side_effect = self._delete
             yield self
 
     def _get(self, url: str, *, headers: dict, timeout: float, **_kw: object) -> FakeResponse:
@@ -198,6 +199,20 @@ class FakeClaude:
     def _post(self, url: str, *, headers: dict, data: str, **_kw: object) -> FakeResponse:
         self.cookies.append(headers["Cookie"])
         return self._answer(url, json.loads(data))
+
+    def _delete(self, url: str, *, headers: dict, **_kw: object) -> FakeResponse:
+        self.cookies.append(headers["Cookie"])
+        self.requested.append(url)
+        match url.removeprefix("https://claude.ai/api/").split("/"):
+            case ["organizations", _, "projects", project, "docs", uuid]:
+                self.docs[project] = [d for d in self.docs[project] if d["uuid"] != uuid]
+                return FakeResponse("", 204)
+        pytest.fail(f"unexpected DELETE {url}")
+
+    def _create_doc(self, project: str, payload: dict) -> FakeResponse:
+        doc = {"uuid": f"created-{len(self.requested)}", **payload}
+        self.docs[project].append(doc)
+        return FakeResponse.of(doc, 201)
 
     def _answer(self, url: str, payload: dict | None) -> FakeResponse:
         def asks_for(fragment: str) -> bool:
@@ -231,8 +246,12 @@ class FakeClaude:
                 return FakeResponse.of([p for p in self.projects.values() if p["org"] == org])
             case ["projects", project]:
                 return FakeResponse.of(self.projects[project])
+            case ["projects", project, "docs"] if payload is not None:
+                return self._create_doc(project, payload)
             case ["projects", project, "docs"]:
                 return FakeResponse.of(self.docs[project])
+            case ["projects", project, "docs", uuid]:
+                return FakeResponse.of(next(d for d in self.docs[project] if d["uuid"] == uuid))
             case ["projects", project, "files"]:
                 return FakeResponse.of(self.files[project])
             case ["projects", project, "conversations_v2"]:

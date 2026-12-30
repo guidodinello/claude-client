@@ -17,6 +17,7 @@ from http import HTTPStatus
 from curl_cffi.requests.exceptions import RequestException
 from logger import get_logger
 
+from ._answers import RefusedAnswerError
 from .exceptions import AuthError, ForbiddenError
 
 logger = get_logger(__name__)
@@ -116,7 +117,7 @@ def _describe(exc: Exception) -> tuple[FailureCause, str]:
     Built only from codes and class names. `str(exc)` can quote a URL, a header or the
     content being processed, so it never goes in here.
     """
-    name = type(exc).__name__
+    name = (ValueError if isinstance(exc, RefusedAnswerError) else type(exc)).__name__
     if isinstance(exc, ForbiddenError):
         return FailureCause.FORBIDDEN, str(HTTPStatus.FORBIDDEN.value)
     if isinstance(exc, RequestException):

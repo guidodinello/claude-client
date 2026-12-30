@@ -888,7 +888,7 @@ PROJECT_FILE_FAILURES = {
         "malformed",
     ),
     "controls of an odd shape": (
-        lambda s: s.faults.update({"/memory?": FakeResponse.of({"controls": 7})}),
+        lambda s: s.faults.update({"/memory?": FakeResponse.of({"memory": "", "controls": 7})}),
         "malformed",
     ),
 }
@@ -934,6 +934,71 @@ def test_a_failed_memory_keeps_the_project_file_and_is_retried(server, client, t
     assert result["Project"].ok
     assert result["Project"].project == {"project.md": "updated"}
     assert "new words" in (tmp_path / "project" / "project.md").read_text()
+
+
+MEMORY = {"memory": "remembered", "controls": ["a rule"]}
+DETAILS = {"description": "what it is", "prompt_template": "how to answer"}
+PROJECT_FILE_KEYS = [*DETAILS, *MEMORY]
+
+
+def _set_project_file_keys(server, answer: dict) -> None:
+    """Make claude.ai send exactly these of the keys that project.md is written from."""
+    project = {key: value for key, value in server.projects[P].items() if key not in DETAILS}
+    server.projects[P] = project | {key: answer[key] for key in DETAILS if key in answer}
+    memory = {key: answer[key] for key in MEMORY if key in answer}
+    server.faults["/memory?"] = FakeResponse.of(memory)
+
+
+def _without(key: str) -> dict:
+    return {name: value for name, value in (DETAILS | MEMORY).items() if name != key}
+
+
+@pytest.mark.parametrize("key", PROJECT_FILE_KEYS)
+def test_a_missing_key_keeps_the_project_file(server, client, tmp_path, caplog, key):
+    """Written without it, the file would lose that section."""
+    _full_project(server)
+    _set_project_file_keys(server, DETAILS | MEMORY)
+    client.projects.pull_all(tmp_path)
+    project_file = tmp_path / "project" / "project.md"
+    before = project_file.read_bytes()
+    assert b"remembered" in before
+    _set_project_file_keys(server, _without(key))
+    server.add_doc(P, "new-doc", "new.md", content="new")
+    server.add_chat("new-chat", "new", project=P)
+    server.add_file(P, "new-file", "new.pdf")
+
+    result = client.projects.pull_all(tmp_path, prune=True)
+
+    assert project_file.read_bytes() == before
+    assert _reported(result) == [("project", P, "malformed")]
+    assert result.not_saved[0].name == "project.md"
+    assert result.not_saved[0].reason == "malformed (ValueError)"
+    assert not result["Project"].ok
+    assert {"new.md", "new-new-chat.md", "new-file-new.pdf"} <= _saved_names(tmp_path)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(f'without "{key}"' in line for line in warnings)
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [
+        {"description": "", "prompt_template": "", "memory": "", "controls": []},
+        dict.fromkeys(PROJECT_FILE_KEYS),
+    ],
+    ids=["empty", "null"],
+)
+def test_a_project_file_key_without_a_value_is_saved_as_empty(server, client, tmp_path, empty):
+    """Emptied on the web, so its section goes away here too."""
+    _full_project(server)
+    _set_project_file_keys(server, DETAILS | MEMORY)
+    client.projects.pull_all(tmp_path)
+    _set_project_file_keys(server, empty)
+
+    result = client.projects.pull_all(tmp_path)
+
+    assert result.not_saved == []
+    assert (tmp_path / "project" / "project.md").read_text() == "# Project\n"
+    assert client.projects.export_data(P).not_saved == []
 
 
 def test_a_project_with_two_failures_names_both(server, client, tmp_path):
@@ -1035,6 +1100,47 @@ def test_reasons_never_carry_the_token_or_conversation_text(
     for text in seen:
         assert SECRET not in text
         assert TOKEN not in text
+
+
+UNREADABLE = {
+    "projects": ("/projects", lambda c, out: c.projects.pull_all(out)),
+    "docs": (f"/projects/{P}/docs", lambda c, out: c.projects.pull_all(out)),
+    "project chats": ("/conversations_v2", lambda c, out: c.projects.pull_all(out)),
+    "details": (f"/projects/{P}", lambda c, out: c.projects.pull_all(out)),
+    "project memory": ("/memory?", lambda c, out: c.projects.pull_all(out)),
+    "standalone chats": (
+        "/chat_conversations?",
+        lambda c, out: c.conversations.pull_standalone(out),
+    ),
+    "memory files": ("/melange/list", lambda c, out: c.memory.pull(out)),
+}
+
+
+def _refused_answers():
+    for answer in UNREADABLE:
+        yield pytest.param(answer, {SECRET: SECRET}, id=f"{answer}-object")
+        if answer != "details":  # as a text, the whole project fails before any check
+            yield pytest.param(answer, SECRET, id=f"{answer}-text")
+
+
+@pytest.mark.parametrize(("answer", "body"), list(_refused_answers()))
+def test_a_refused_answer_is_never_quoted(server, client, tmp_path, caplog, answer, body):
+    """The backup shows the error in a desktop notification, and the log is kept."""
+    caplog.set_level(logging.DEBUG)
+    fragment, pull = UNREADABLE[answer]
+    server.add_project(P)
+    server.faults[fragment] = FakeResponse.of(body)
+
+    try:
+        result = pull(client, tmp_path)
+    except ValueError as exc:
+        said = str(exc)
+    else:
+        assert result.not_saved
+        said = repr(result)
+
+    assert "claude.ai sent" in caplog.text
+    assert SECRET not in said + caplog.text
 
 
 def test_a_swallowed_error_says_where_it_happened(server, client, tmp_path, caplog):
@@ -1213,6 +1319,51 @@ def test_cli_export_writes_what_it_has_and_exits_one(server, tmp_path, monkeypat
     assert f"conversation {BAD_MD} [{BAD}]: http (500)" in captured.err
 
 
+@pytest.mark.parametrize("lost", [{}, {"content": None}], ids=["missing", "null"])
+def test_export_leaves_out_and_names_a_doc_that_came_without_content(server, client, lost):
+    server.add_project(P)
+    server.add_doc(P, "lost-doc", "lost.md", **lost)
+    server.add_doc(P, "empty-doc", "empty.md", content="")
+    server.add_doc(P, "good-doc", "good.md", content="kept words")
+
+    data = client.projects.export_data(P)
+
+    assert [str(item) for item in data.not_saved] == ["doc lost.md [lost-doc]: content missing"]
+    assert [doc["file_name"] for doc in data.docs] == ["empty.md", "good.md"]
+
+
+def test_cli_export_exits_one_if_a_doc_came_without_content(server, tmp_path, monkeypatch, capsys):
+    server.add_project(P)
+    server.add_doc(P, "lost-doc", "lost.md", content=None)
+    server.add_doc(P, "good-doc", "good.md", content="kept words")
+
+    assert _run_cli(monkeypatch, "project", "export", P, str(tmp_path / "out.md")) == 1
+
+    exported = (tmp_path / "out.md").read_text()
+    assert "kept words" in exported
+    assert "lost.md" not in exported
+    assert "doc lost.md [lost-doc]: content missing" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("key", PROJECT_FILE_KEYS)
+def test_export_without_a_key_fails_and_keeps_the_previous_file(
+    server, client, tmp_path, monkeypatch, key
+):
+    _full_project(server)
+    _set_project_file_keys(server, DETAILS | MEMORY)
+    out = tmp_path / "out.md"
+    assert _run_cli(monkeypatch, "project", "export", P, str(out)) == 0
+    before = out.read_bytes()
+    _set_project_file_keys(server, _without(key))
+    server.requested.clear()
+
+    with pytest.raises(ValueError, match=f'without "{key}"'):
+        _run_cli(monkeypatch, "project", "export", P, str(out))
+
+    assert out.read_bytes() == before
+    assert server.chat_requests() == []
+
+
 @pytest.fixture()
 def uploads(monkeypatch):
     """What `docs.push_content` was asked to upload, as {name: content}."""
@@ -1278,6 +1429,90 @@ def test_cli_migrate_exits_one_only_if_a_chat_is_missing(
     captured = capsys.readouterr()
     assert f"{int(not something_failed)} conversation(s)" in captured.out
     assert (BAD in captured.err) == something_failed
+
+
+@pytest.fixture()
+def two_projects(server):
+    """A project to migrate to "p2", which already has a good copy of its doc."""
+    server.add_project(P)
+    server.add_doc(P, "source-doc", "notes.md", content="new notes")
+    server.add_doc(P, "source-other", "other.md", content="other")
+    server.add_project("p2", "Destination")
+    server.add_doc("p2", "dest-doc", "notes.md", content="good notes")
+
+
+def _docs_in(server, project: str) -> dict[str, object]:
+    return {doc["file_name"]: doc.get("content") for doc in server.docs[project]}
+
+
+@pytest.mark.parametrize("include_conversations", [True, False])
+@pytest.mark.parametrize("lost", [{}, {"content": None}], ids=["missing", "null"])
+def test_migrate_never_replaces_a_doc_with_one_that_came_without_content(
+    server, client, two_projects, lost, include_conversations
+):
+    server.docs[P][0] = {"uuid": "source-doc", "file_name": "notes.md", **lost}
+
+    result = migrate_project(client, P, client, "p2", include_conversations=include_conversations)
+
+    assert _docs_in(server, "p2") == {"notes.md": "good notes", "other.md": "other"}
+    assert "dest-doc" in [doc["uuid"] for doc in server.docs["p2"]]
+    assert _reported(result) == [("doc", "source-doc", "content_missing")]
+    assert result.not_saved[0].name == "notes.md"
+    assert result["docs"] == 1
+
+
+def test_migrate_names_a_doc_that_came_with_nothing(server, client, two_projects):
+    server.faults["/docs/source-doc"] = FakeResponse.of({})
+
+    result = migrate_project(client, P, client, "p2")
+
+    assert [str(item) for item in result.not_saved] == [
+        "doc notes.md [source-doc]: content missing"
+    ]
+    assert _docs_in(server, "p2") == {"notes.md": "good notes", "other.md": "other"}
+
+
+def test_migrate_copies_an_empty_doc(server, client, two_projects):
+    server.docs[P][0]["content"] = ""
+
+    result = migrate_project(client, P, client, "p2")
+
+    assert result.not_saved == []
+    assert _docs_in(server, "p2") == {"notes.md": "", "other.md": "other"}
+
+
+@pytest.mark.parametrize(
+    ("memory", "reported"),
+    [
+        ({"controls": []}, [("memory", P, "content_missing")]),
+        ({"memory": "", "controls": []}, []),
+        ({"memory": None, "controls": []}, []),
+    ],
+    ids=["missing", "empty", "null"],
+)
+def test_migrate_reports_a_missing_memory_but_not_an_empty_one(
+    server, client, two_projects, memory, reported
+):
+    server.faults["/memory?"] = FakeResponse.of(memory)
+
+    result = migrate_project(client, P, client, "p2")
+
+    assert _reported(result) == reported
+    assert result["memory"] == 0
+    assert set(_docs_in(server, "p2")) == {"notes.md", "other.md"}
+
+
+def test_cli_migrate_exits_one_if_a_doc_came_without_content(server, monkeypatch, capsys):
+    source, dest = (f"00000000-0000-4000-8000-00000000000{number}" for number in (1, 2))
+    server.add_project(source)
+    server.add_project(dest, "Destination")
+    server.add_doc(source, "source-doc", "notes.md")
+
+    tokens = ("--source-token", TOKEN, "--dest-token", TOKEN)
+    code = _run_cli(monkeypatch, "project", "migrate", source, dest, *tokens, "--no-conversations")
+
+    assert code == 1
+    assert "doc notes.md [source-doc]: content missing" in capsys.readouterr().err
 
 
 # --------------------------------------------------------------------------------- token

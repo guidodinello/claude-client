@@ -9,8 +9,17 @@ from rich.markup import escape
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from .. import _manifest
+from .._answers import must_be_list, must_have
 from .._files import save_text
-from .._outcome import ItemKind, PullReport, item_failure, listed_id, printable
+from .._outcome import (
+    FailureCause,
+    ItemKind,
+    NotSaved,
+    PullReport,
+    item_failure,
+    listed_id,
+    printable,
+)
 from .._transport import BASE_URL, Transport
 from ..exceptions import NotFoundError
 from ..models import (
@@ -30,6 +39,7 @@ from .memory import MemoryResource
 logger = get_logger(__name__)
 
 _PROJECT_FILE = "project.md"
+_LISTING = "the projects"  # what a listing that can't be read is called
 
 
 def _memory_is_frozen(memory_data: MemoryDict) -> bool:
@@ -37,6 +47,28 @@ def _memory_is_frozen(memory_data: MemoryDict) -> bool:
     # `project_import` is present but null for projects that were never migrated.
     project_import = memory_data.get("project_import") or {}
     return project_import.get("status") == "migrated"
+
+
+def _project_metadata(
+    project_id: str, name: str, project: ProjectDict, memory_data: MemoryDict
+) -> ProjectExport:
+    """
+    What a project.md holds: a project without its docs and conversations.
+
+    Raises if claude.ai left out one of its sections. Read as empty, it would disappear from
+    the file.
+    """
+    details, memory = "the project's details", "the project's memory"
+    return ProjectExport(
+        uuid=project_id,
+        name=name,
+        description=must_have(project, "description", details),
+        instructions=must_have(project, "prompt_template", details),
+        archived_at=project.get("archived_at"),
+        memory=must_have(memory_data, "memory", memory),
+        memory_frozen=_memory_is_frozen(memory_data),
+        controls=must_have(memory_data, "controls", memory),
+    )
 
 
 def _project_name(project: ProjectDict, uuid: str) -> str:
@@ -128,7 +160,7 @@ class ProjectsResource:
         results: list[tuple[str, ProjectDict]] = []
         for oid in org_ids:
             resp = self._t.get(f"{BASE_URL}/organizations/{oid}/projects")
-            results.extend((oid, project) for project in resp.json())
+            results.extend((oid, project) for project in must_be_list(resp.json(), _LISTING))
         return results
 
     def get(self, project_id: str) -> ProjectDict:
@@ -168,7 +200,7 @@ class ProjectsResource:
         """
         for org in self._t.list_organizations():
             resp = self._t.get(f"{BASE_URL}/organizations/{org['uuid']}/projects")
-            if any(p["uuid"] == project_id for p in resp.json()):
+            if any(p["uuid"] == project_id for p in must_be_list(resp.json(), _LISTING)):
                 return str(org["uuid"])
         raise NotFoundError(f"Project '{project_id}' not found in any organization.")
 
@@ -205,41 +237,41 @@ class ProjectsResource:
         the project aren't included: only `pull` and `pull_all` save them.
 
         A conversation that can't be fetched is left out and listed in `not_saved`, unless
-        the error stops the run (an expired token, a Cloudflare block): then it raises.
+        the error stops the run (an expired token, a Cloudflare block): then it raises. A doc
+        that comes without its content is left out and listed there too. It also raises if the
+        description, instructions, memory or controls are missing from claude.ai's answer,
+        instead of returning them as empty.
         """
         project = self.get(project_id)
         # docs.list() already returns full content per doc (verified live, same as
         # DocsResource.pull relies on) — no separate per-doc get() needed.
         docs = self._docs.list(project_id)
 
-        memory_data = self._memory.get(project_id)
+        export = _project_metadata(
+            project_id, project.get("name", ""), project, self._memory.get(project_id)
+        )
 
-        conversations = []
         report = PullReport()
+        for doc in docs:
+            if doc.get("content") is None:
+                uuid = listed_id(doc)
+                name = doc.get("file_name") or uuid
+                report.fail(NotSaved(ItemKind.DOC, uuid, name, FailureCause.CONTENT_MISSING))
+            else:
+                export.docs.append(doc)
+
         for conv in self._conversations.list(project_id):
             uuid = conv["uuid"]
             with report.item(ItemKind.CONVERSATION, uuid, conversation_filename(conv)):
-                conversations.append(self._conversations.get(uuid))
-
-        return ProjectExport(
-            uuid=project_id,
-            name=project.get("name", ""),
-            description=project.get("description", ""),
-            instructions=project.get("prompt_template", ""),
-            archived_at=project.get("archived_at"),
-            memory=memory_data.get("memory", ""),
-            memory_frozen=_memory_is_frozen(memory_data),
-            controls=memory_data.get("controls", []),
-            docs=docs,
-            conversations=conversations,
-            not_saved=report.not_saved,
-        )
+                export.conversations.append(self._conversations.get(uuid))
+        export.not_saved = report.not_saved
+        return export
 
     def export(self, project_id: str) -> str:
         """
         Render a project to a single markdown string (title, docs, and conversations).
 
-        It has no way to say which conversations it couldn't fetch, besides the log: use
+        It has no way to say which conversations or docs it left out, besides the log: use
         `export_data`, which lists them, and `render.render_project`.
         """
         with Progress(
@@ -320,20 +352,10 @@ class ProjectsResource:
         self, project_id: str, project: ProjectDict, name: str, out: Path
     ) -> str:
         """
-        Write the project.md and return its status. If the memory can't be had, nothing is
-        written: that would erase the memory saved before.
+        Write the project.md and return its status. If the memory can't be had, or a section
+        is missing from the answers, nothing is written: that would erase what was saved before.
         """
-        memory_data = self._memory.get(project_id)
-        meta = ProjectExport(
-            uuid=project_id,
-            name=name,
-            description=project.get("description", ""),
-            instructions=project.get("prompt_template", ""),
-            archived_at=project.get("archived_at"),
-            memory=memory_data.get("memory", ""),
-            memory_frozen=_memory_is_frozen(memory_data),
-            controls=memory_data.get("controls", []),
-        )
+        meta = _project_metadata(project_id, name, project, self._memory.get(project_id))
         return save_text(out / _PROJECT_FILE, render_project_metadata(meta), force=True)
 
     def pull(

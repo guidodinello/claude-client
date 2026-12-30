@@ -9,6 +9,7 @@ from pathlib import Path
 from rich.progress import Progress
 
 from .. import _manifest
+from .._answers import must_be_list, must_have, refuse
 from .._files import media_type, save_download, save_text, suffix_for
 from .._outcome import (
     ItemKind,
@@ -169,7 +170,10 @@ class ConversationsResource:
             f"?limit={limit}&offset={offset}"
         )
         raw = resp.json()
-        return Page(data=raw["data"], pagination=raw["pagination"])
+        what = "the project's conversations"
+        pagination = must_have(raw, "pagination", what)
+        must_have(pagination, "has_more", what)
+        return Page(data=must_be_list(must_have(raw, "data", what), what), pagination=pagination)
 
     def list(self, project_id: str) -> list[ConversationDict]:
         """
@@ -186,7 +190,7 @@ class ConversationsResource:
             if not page.pagination["has_more"]:
                 return list(listed.values())
             if not has_new:
-                raise ValueError("claude.ai listed only some of the project's conversations")
+                refuse("claude.ai listed only some of the project's conversations")
             offset += len(page.data)
 
     def get(self, conversation_id: str) -> ConversationDetailDict:
@@ -574,11 +578,11 @@ class ConversationsResource:
                 f"{BASE_URL}/organizations/{self._t.org_id}/chat_conversations"
                 f"?limit={_STANDALONE_PAGE_LIMIT}&offset={offset}"
             )
-            page = resp.json()
+            page = must_be_list(resp.json(), "the standalone conversations")
             # Every conversation counts here: a page may have only ones that are in projects.
             if not _add_page(listed, page):
                 if len(page) >= _STANDALONE_PAGE_LIMIT:
-                    raise ValueError("claude.ai listed only some of the conversations")
+                    refuse("claude.ai listed only some of the standalone conversations")
                 return [conv for conv in listed.values() if not conv.get("project_uuid")]
             offset += len(page)
 
