@@ -1,6 +1,7 @@
 """What migrate, push and update send to claude.ai, checked by what it ends up holding."""
 
 import pytest
+from curl_cffi.requests.exceptions import HTTPError
 
 from claude_client import ClaudeClient, UploadError, migrate_project
 from claude_client.render import conversation_to_markdown
@@ -252,6 +253,29 @@ def test_two_docs_with_the_name_at_the_destination_are_left_alone(server, client
     _migrate(client)
 
     assert _docs(server) == expected
+
+
+def test_a_replacement_cut_off_before_the_delete_leaves_both_copies_alone(server, client):
+    """A new doc is created before the old one is deleted, so this leaves two with one name."""
+    _add_doc(server, "d1", "notes.md", "first")
+    _migrate(client)
+    server.docs[SOURCE][0]["content"] = "edited"
+    delete = f"/projects/{DEST}/docs/"  # only a delete asks for one doc of the destination
+    server.faults[delete] = status(500)
+    with pytest.raises(HTTPError):
+        _migrate(client)
+    del server.faults[delete]
+    both = list(server.docs[DEST])
+
+    _migrate(client)
+    _migrate(client)
+
+    assert server.docs[DEST][:2] == both
+    assert _docs(server) == [
+        ("notes-d1.md", "edited"),
+        ("notes.md", "edited"),
+        ("notes.md", "first"),
+    ]
 
 
 def test_an_item_that_fails_to_download_still_holds_its_name(server, client):

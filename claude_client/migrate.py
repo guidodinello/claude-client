@@ -82,7 +82,10 @@ def migrate_project(
     uploaded as knowledge docs. Memory is auto-generated with no write endpoint, so
     it's likewise uploaded as a doc snapshot rather than restored as live memory.
 
-    Uses upsert semantics throughout, so re-running is safe and won't duplicate docs.
+    Uses upsert semantics throughout, so re-running is safe and won't duplicate docs, unless
+    an earlier run was cut off between creating a replacement and deleting the old doc. That
+    leaves two docs with one name: later runs touch neither and write under the uuid name, and
+    the two are for the owner to delete.
 
     No two items of one run get the same name. Of the docs, conversations and memory that
     would, the oldest doc keeps it (else the oldest conversation) and each of the others gets

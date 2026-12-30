@@ -239,7 +239,7 @@ migrate_project(source, source_project_id, dest, dest_project_id)
 The source's docs, each conversation as a doc called `Conversation - <title>`, and the memory as
 a doc called `Project Memory (migrated)`. The description and instructions are set on the
 destination project. A doc with the same name there is replaced, so running it again doesn't
-duplicate anything.
+duplicate anything, unless an earlier run was cut off halfway through a replacement (see below).
 
 Two items of one migration never replace each other. If they share a name, the oldest doc keeps
 it (else the oldest conversation), and each of the others gets its uuid added:
@@ -254,6 +254,10 @@ it (else the oldest conversation), and each of the others gets its uuid added:
 
 What it can't tell apart:
 
+- **Its own two copies after a cut-off replacement.** The new doc is created before the old one
+  is deleted. If a run stops in between, both stay, and they look like two docs of yours: later
+  runs leave both alone and write under the uuid name. You can delete the two old ones
+  (`claude-client docs rm <project-id> <doc-id>`).
 - **Two source projects into one destination:** same-name docs replace each other, as if it were
   one project run twice.
 - **A deleted item and a new one with its name:** the new one replaces the old copy.

@@ -67,6 +67,12 @@ CLOUDFLARE = FakeResponse("<html></html>", 403, {"cf-mitigated": "challenge"})
 MALFORMED = FakeResponse('{"cut": ', 200, _JSON)
 
 
+def _misbehave(fault: Exception | FakeResponse) -> FakeResponse:
+    if isinstance(fault, Exception):
+        raise fault
+    return fault
+
+
 def message(text: str | None, *, files: list[dict] | None = None) -> dict:
     return {
         "uuid": "m1",
@@ -216,6 +222,9 @@ class FakeClaude:
     def _delete(self, url: str, *, headers: dict, **_kw: object) -> FakeResponse:
         self.cookies.append(headers["Cookie"])
         self.requested.append(url)
+        for fragment, fault in self.faults.items():
+            if fragment in url:
+                return _misbehave(fault)
         match url.removeprefix("https://claude.ai/api/").split("/"):
             case ["organizations", _, "projects", project, "docs", uuid]:
                 self.docs[project] = [d for d in self.docs[project] if d["uuid"] != uuid]
@@ -248,9 +257,7 @@ class FakeClaude:
             return DEAD_TOKEN
         for fragment, fault in self.faults.items():
             if asks_for(fragment):
-                if isinstance(fault, Exception):
-                    raise fault
-                return fault
+                return _misbehave(fault)
         path, _, query = url.removeprefix("https://claude.ai/api/").partition("?")
         if path == "organizations":
             return FakeResponse.of(
