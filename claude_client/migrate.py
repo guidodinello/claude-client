@@ -10,7 +10,12 @@ from rich.progress import track
 from ._outcome import FailureCause, ItemKind, NotSaved, PullReport, item_failure, listed_id
 from .client import ClaudeClient
 from .models import DocDict, MigrationResult
-from .render import conversation_filename, render_conversation
+from .render import (
+    UNTITLED,
+    conversation_filename,
+    conversation_title,
+    render_conversation,
+)
 
 _MEMORY_NAME = "Project Memory (migrated)"
 _EXTENSION = re.compile(r"\.[A-Za-z][A-Za-z0-9]*$")
@@ -65,6 +70,29 @@ def _choose_names(
         # `push_content` compares exactly, so it needs the spelling the destination has.
         names[uuid] = there[0] if there and name not in there else name
     return names
+
+
+def _choose_names_over_old_copies(
+    wanted: Sequence[tuple[str, str, str]],
+    wanted_before: Sequence[tuple[str, str, str]],
+    at_dest: Sequence[DocDict],
+) -> dict[str, str]:
+    """
+    `_choose_names`, for a destination an earlier version may have migrated into.
+
+    An item whose doc is there under its old name keeps it, so it's replaced and not left as a
+    second copy, unless another item of this run has that name. Those are settled first, so
+    that the rest can't take each other's docs because of a name they no longer need.
+    """
+    there = {doc.get("file_name") for doc in at_dest}
+    claimed = set(_choose_names(wanted, at_dest).values())
+    kept = {
+        uuid: old
+        for uuid, old in _choose_names(wanted_before, at_dest).items()
+        if old in there and old not in claimed
+    }
+    rest = [item for item in wanted if item[0] not in kept]
+    return _choose_names(rest, at_dest) | kept
 
 
 def migrate_project(
@@ -125,13 +153,18 @@ def migrate_project(
     docs = source.docs.list(source_project_id)
     convs = source.conversations.list(source_project_id) if include_conversations else []
     wanted = [_doc_names(doc) for doc in _oldest_first(docs)]
-    wanted += [
-        _appended_names(listed_id(conv), f"Conversation - {conv.get('name', 'Untitled')}")
-        for conv in _oldest_first(convs)
-    ]
+    # An earlier version put a null or empty title in the name as it was ("Conversation - None").
+    wanted_before = list(wanted)
+    for conv in _oldest_first(convs):
+        uuid = listed_id(conv)
+        title = conversation_title(conv) or UNTITLED
+        wanted.append(_appended_names(uuid, f"Conversation - {title}"))
+        wanted_before.append(_appended_names(uuid, f"Conversation - {conv.get('name', UNTITLED)}"))
     if include_memory:
-        wanted.append(_appended_names(source_project_id, _MEMORY_NAME))
-    names = _choose_names(wanted, dest.docs.list(dest_project_id))
+        memory_names = _appended_names(source_project_id, _MEMORY_NAME)
+        wanted.append(memory_names)
+        wanted_before.append(memory_names)
+    names = _choose_names_over_old_copies(wanted, wanted_before, dest.docs.list(dest_project_id))
 
     if description is not None or instructions is not None:
         # The API rejects a PUT with no fields ("must update at least one field"),

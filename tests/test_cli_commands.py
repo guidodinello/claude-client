@@ -63,6 +63,28 @@ def test_project_list_prints_every_project(server, run):
     assert run("project", "list") == [f"{ORG}  {PROJECT}  Alpha"]
 
 
+# The same words as a pull: the uuid for a project claude.ai sent no name for, "Untitled" for a
+# chat. An empty name stays empty.
+NAMELESS = [({"name": None}, PROJECT), ({}, PROJECT), ({"name": ""}, "")]
+NAMELESS_IDS = ["null", "missing", "empty"]
+
+
+@pytest.mark.parametrize(("name", "shown"), NAMELESS, ids=NAMELESS_IDS)
+def test_project_list_names_a_project_without_a_name_like_a_pull(server, run, name, shown):
+    del server.projects[PROJECT]["name"]
+    server.projects[PROJECT].update(name)
+
+    assert run("project", "list") == [f"{ORG}  {PROJECT}  {shown}"]
+
+
+@pytest.mark.parametrize(("name", "shown"), NAMELESS, ids=NAMELESS_IDS)
+def test_project_show_names_a_project_without_a_name_like_a_pull(server, run, name, shown):
+    del server.projects[PROJECT]["name"]
+    server.projects[PROJECT].update(name)
+
+    assert run("project", "show", PROJECT)[0] == f"Name: {shown}"
+
+
 def test_project_list_says_when_there_are_none(server, run):
     server.projects.clear()
 
@@ -102,6 +124,18 @@ def test_docs_get_prints_the_content(server, run):
 
 def test_conversations_list_prints_each_conversation(server, run):
     assert run("conversations", "list", PROJECT) == [f"{CHAT}  Chat"]
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [({"name": None}, "Untitled"), ({}, "Untitled"), ({"name": ""}, "")],
+    ids=["null", "missing", "empty"],
+)
+def test_conversations_list_names_a_chat_without_a_title_like_a_pull(server, run, name, shown):
+    del server.conversations[CHAT]["name"]
+    server.conversations[CHAT].update(name)
+
+    assert run("conversations", "list", PROJECT) == [f"{CHAT}  {shown}"]
 
 
 def test_conversations_list_says_when_there_are_none(server, run):

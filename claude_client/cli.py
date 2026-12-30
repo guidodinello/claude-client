@@ -17,7 +17,8 @@ from .client import ClaudeClient
 from .exceptions import AuthError, NotFoundError, UploadError
 from .migrate import migrate_project
 from .models import AccountPullResult, ProjectSyncResult, is_archived
-from .render import conversation_to_markdown, render_project
+from .render import conversation_title, conversation_to_markdown, render_project
+from .resources.projects import project_name
 
 _PROJECT_URL_RE = re.compile(r"([0-9a-f-]{36})/?$", re.IGNORECASE)
 
@@ -270,13 +271,13 @@ def _project_list(options: _AccountOptions) -> None:
         return
     for org_id, p in projects:
         suffix = "  archived" if is_archived(p) else ""
-        print(f"{org_id}  {p['uuid']}  {p['name']}{suffix}")
+        print(f"{org_id}  {p['uuid']}  {project_name(p, p['uuid'])}{suffix}")
 
 
 def _project_show(options: _ProjectOptions) -> None:
     client = _client(options.token, options.project_id)
     project = client.projects.get(options.project_id)
-    print(f"Name: {project.get('name', '')}")
+    print(f"Name: {project_name(project, options.project_id)}")
     print(f"Description: {project.get('description', '')}")
     print(f"Instructions: {project.get('prompt_template', '')}")
     if is_archived(project):
@@ -433,7 +434,7 @@ def _conversations_list(options: _ProjectOptions) -> None:
         print("No conversations found.")
         return
     for c in convs:
-        print(f"{c['uuid']}  {c['name']}")
+        print(f"{c['uuid']}  {conversation_title(c)}")
 
 
 def _conversations_get(options: _ConversationOptions) -> None:

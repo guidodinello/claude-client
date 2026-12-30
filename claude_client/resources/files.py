@@ -13,6 +13,7 @@ from .._outcome import (
     ItemKind,
     NotSaved,
     PullReport,
+    PullStatus,
     Unrendered,
     UnrenderedPart,
     is_refused_for_good,
@@ -226,7 +227,7 @@ class FilesResource:
         original_address = _original_address(file)
         address = original_address or _preview_address(file)
         if copies and (not force or address is None):
-            report[copies[0]] = "unchanged"
+            report[copies[0]] = PullStatus.UNCHANGED
             return copies[0]
         if address is None:
             self._note_left_out(uuid, file, report)
@@ -249,7 +250,7 @@ class FilesResource:
             if not resp.content or media_type(content_type) == _ERROR_PAGE_TYPE:
                 raise ValueError("claude.ai answered with something that isn't the file")
             if copies and not _is_converted(copies[0]):
-                report[copies[0]] = "unchanged"
+                report[copies[0]] = PullStatus.UNCHANGED
                 return copies[0]
             filename += _CONVERTED_MARK + suffix_for(content_type)
 
@@ -258,7 +259,7 @@ class FilesResource:
             # Not by name: on some filesystems two spellings are the same file.
             if (out / copy).exists() and not (out / copy).samefile(out / filename):
                 (out / copy).unlink()
-        report[filename] = "updated" if copies else "created"
+        report[filename] = PullStatus.UPDATED if copies else PullStatus.CREATED
         return filename
 
     @staticmethod
@@ -306,6 +307,6 @@ class FilesResource:
             if _upload_name(uuid, filename) in missing:
                 continue
             (out / filename).unlink(missing_ok=True)
-            report[filename] = "deleted"
+            report[filename] = PullStatus.DELETED
             if uuid not in entries:
                 to_save.pop(uuid, None)

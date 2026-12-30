@@ -41,6 +41,7 @@ _SAFE_FILE_UUID = re.compile(r"[\w-]{1,100}", re.ASCII)
 # A type is copied to the report and the log, so anything that could be content is left out.
 _PLAIN_TYPE = re.compile(r"[\w.-]{1,40}", re.ASCII)
 _UNKNOWN_TYPE = "unknown"
+UNTITLED = "Untitled"
 
 _MIN_FENCE = 3
 
@@ -479,10 +480,10 @@ def _find_threads(messages: list[ChatMessageDict]) -> list[list[list[int]]]:
     return [find_all_paths(root) for root in children.get(ROOT_MESSAGE_UUID, [])]
 
 
-def _conversation_title(conv: ConversationDetailDict | ConversationDict) -> str:
+def conversation_title(conv: Mapping[str, object]) -> str:
     """The conversation's name, "Untitled" if claude.ai sent none. An empty one stays empty."""
     name = conv.get("name")
-    return name if isinstance(name, str) else "Untitled"
+    return name if isinstance(name, str) else UNTITLED
 
 
 def render_conversation(
@@ -503,7 +504,7 @@ def render_conversation(
     """
     lines: list[str] = []
 
-    lines.append(f"### {_conversation_title(conv)}\n")
+    lines.append(f"### {conversation_title(conv)}\n")
 
     model = conv.get("model", "")
     created = conv.get("created_at", "")
@@ -587,7 +588,7 @@ def conversation_filename(
     """
     uuid = conv.get("uuid", "")
     suffix = uuid if full_uuid else uuid[:8]
-    return f"{slugify(_conversation_title(conv), fallback='conversation')}-{suffix}.md"
+    return f"{slugify(conversation_title(conv), fallback='conversation')}-{suffix}.md"
 
 
 def render_project_metadata(export: ProjectExport) -> str:

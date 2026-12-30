@@ -242,6 +242,10 @@ a doc called `Project Memory (migrated)`. The description and instructions are s
 destination project. A doc with the same name there is replaced, so running it again doesn't
 duplicate anything, unless an earlier run was cut off halfway through a replacement (see below).
 
+A chat whose title is null or empty is called `Conversation - Untitled`. An earlier version called
+it `Conversation - None` or `Conversation - `: a destination migrated with it keeps that one doc,
+replaced under its old name.
+
 Two items of one migration never replace each other. If they share a name, the oldest doc keeps
 it (else the oldest conversation), and each of the others gets its uuid added:
 `notes-<uuid>.md`, `Conversation - Plan-<uuid>`. Spaces around a name don't tell two apart.
@@ -277,6 +281,9 @@ What it can't tell apart:
 remote id and the reason. `projects.pull` and `projects.pull_all` results carry the same
 `not_saved` list for everything under them. The one of `pull_all` starts with the organizations
 that were skipped, which are also in its `orgs`.
+
+Each status is a `PullStatus` member, a `StrEnum` that compares, prints and serializes like the
+word here:
 
 | Status | Meaning |
 |---|---|

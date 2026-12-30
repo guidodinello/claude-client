@@ -23,13 +23,30 @@ from .exceptions import AuthError, ForbiddenError
 
 logger = get_logger(__name__)
 
-NOT_SAVED = "not_saved"
-SAVED_STATUSES = frozenset({"created", "updated", "unchanged"})
-
 # The disk itself is unusable, so every later item would fail the same way.
 _UNUSABLE_DISK = frozenset(
     {errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO, errno.EMFILE, errno.ENFILE}
 )
+
+
+class PullStatus(StrEnum):
+    """What a pull did with one item: a value in its `PullReport`."""
+
+    CREATED = "created"
+    UPDATED = "updated"
+    UNCHANGED = "unchanged"
+    DELETED = "deleted"
+    NOT_SAVED = "not_saved"
+    CONTENT_MISSING = "content_missing"
+    FAILED = "failed"
+    REJECTED = "rejected"
+
+    def __repr__(self) -> str:
+        """A string's, so a printed report reads `{'a.md': 'created'}`."""
+        return repr(self.value)
+
+
+SAVED_STATUSES = frozenset({PullStatus.CREATED, PullStatus.UPDATED, PullStatus.UNCHANGED})
 
 
 class ItemKind(StrEnum):
@@ -246,7 +263,7 @@ class PullReport(dict[str, str]):
         self.not_saved: list[NotSaved] = []
         self.unrendered: list[Unrendered] = []
 
-    def fail(self, item: NotSaved, *, status: str = NOT_SAVED) -> None:
+    def fail(self, item: NotSaved, *, status: PullStatus = PullStatus.NOT_SAVED) -> None:
         logger.warning("Could not save %s", item)
         self[item.name] = status
         self.not_saved.append(item)
@@ -257,7 +274,7 @@ class PullReport(dict[str, str]):
 
     @contextmanager
     def item(
-        self, kind: ItemKind, id: str, name: str, *, status: str = NOT_SAVED
+        self, kind: ItemKind, id: str, name: str, *, status: PullStatus = PullStatus.NOT_SAVED
     ) -> Iterator[None]:
         """
         Run the block for one item. An error in it is reported and swallowed, unless it

@@ -11,7 +11,7 @@ from rich.progress import Progress
 from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have, refuse
 from .._files import save_text
-from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, listed_id
+from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, PullStatus, listed_id
 from .._transport import BASE_URL, Transport
 from ..models import MelangeEntryDict, MelangeFileDict, MemoryDict
 
@@ -216,12 +216,12 @@ class MemoryResource:
             prev = previous.get(path)
             if prev is not None:  # until it's saved below, so a failed entry is never pruned
                 entries[path] = prev
-            with report.item(ItemKind.MEMORY, key, key, status="failed"):
+            with report.item(ItemKind.MEMORY, key, key, status=PullStatus.FAILED):
                 try:
                     local = _safe_local_path(out, path)
                 except MelangePathError:
                     unsafe = NotSaved(ItemKind.MEMORY, key, key, FailureCause.UNSAFE_PATH)
-                    report.fail(unsafe, status="rejected")
+                    report.fail(unsafe, status=PullStatus.REJECTED)
                     continue
                 relpath = local.relative_to(out).as_posix()
                 version = entry["version"]
@@ -233,7 +233,7 @@ class MemoryResource:
                     and prev.updated_at == version
                     and local.exists()
                 ):
-                    report[key] = "unchanged"
+                    report[key] = PullStatus.UNCHANGED
                     continue
                 content = self.read_entry(path)["content"]
                 report[key] = save_text(local, content, force=True)
@@ -247,7 +247,7 @@ class MemoryResource:
                 stale = out / filename
                 stale.unlink(missing_ok=True)
                 _remove_empty_parents(stale, out)
-                report[f"{org_id}{path}"] = "deleted"
+                report[f"{org_id}{path}"] = PullStatus.DELETED
                 if path not in entries:
                     to_save.pop(path, None)
         if force:

@@ -166,8 +166,8 @@ def test_push_many_goes_on_after_a_file_that_is_not_utf8(server, client, tmp_pat
 # ------------------------------------------------------------ one name, twice
 
 
-@pytest.mark.parametrize(("untitled", "shown"), [("", ""), (None, "None")], ids=["empty", "null"])
-def test_migrate_keeps_every_item_that_shares_a_name(server, client, untitled, shown):
+@pytest.mark.parametrize("untitled", ["", None], ids=["empty", "null"])
+def test_migrate_keeps_every_item_that_shares_a_name(server, client, untitled):
     # The newer one of each pair is listed first: the order of a listing must not decide.
     _add_doc(server, "d2", "notes.md", "newer doc", "t2")
     _add_doc(server, "d1", "notes.md", "older doc", "t1")
@@ -181,8 +181,8 @@ def test_migrate_keeps_every_item_that_shares_a_name(server, client, untitled, s
             ("notes-d2.md", "newer doc"),
             ("Conversation - Fix main.py", _markdown(server, "c1")),
             ("Conversation - Fix main.py-c2", _markdown(server, "c2")),
-            (f"Conversation - {shown}", _markdown(server, "c3")),
-            (f"Conversation - {shown}-c4", _markdown(server, "c4")),
+            ("Conversation - Untitled", _markdown(server, "c3")),
+            ("Conversation - Untitled-c4", _markdown(server, "c4")),
         ]
     )
 
@@ -199,16 +199,199 @@ def test_migrate_keeps_every_item_that_shares_a_name(server, client, untitled, s
 
 def test_a_second_run_finds_the_names_claude_trimmed(server, client):
     server.trims_names = True
-    _add_chat(server, "c1", "", "t1")
-    _add_chat(server, "c2", "", "t2")
+    _add_chat(server, "c1", "Plan ", "t1")
+    _add_chat(server, "c2", "Plan ", "t2")
     expected = sorted(
         [
-            ("Conversation -", _markdown(server, "c1")),
-            ("Conversation - -c2", _markdown(server, "c2")),
+            ("Conversation - Plan", _markdown(server, "c1")),
+            ("Conversation - Plan -c2", _markdown(server, "c2")),
         ]
     )
 
     _migrate(client)
+    _migrate(client)
+
+    assert _docs(server) == expected
+
+
+# ------------------------------------------------------------- untitled chats
+
+
+@pytest.mark.parametrize("untitled", ["", None], ids=["empty", "null"])
+def test_migrate_calls_an_untitled_chat_untitled(server, client, untitled):
+    _add_chat(server, "c1", untitled)
+    expected = [("Conversation - Untitled", _markdown(server, "c1"))]
+
+    _migrate(client)
+
+    assert _docs(server) == expected
+
+    _migrate(client)
+
+    assert _docs(server) == expected
+
+
+def test_untitled_chats_and_one_titled_untitled_each_get_a_doc(server, client):
+    _add_chat(server, "c1", None, "t1")
+    _add_chat(server, "c2", "", "t2")
+    _add_chat(server, "c3", "Untitled", "t3")
+    expected = sorted(
+        [
+            ("Conversation - Untitled", _markdown(server, "c1")),
+            ("Conversation - Untitled-c2", _markdown(server, "c2")),
+            ("Conversation - Untitled-c3", _markdown(server, "c3")),
+        ]
+    )
+
+    _migrate(client)
+    _migrate(client)
+
+    assert _docs(server) == expected
+
+
+# The names an earlier version gave untitled chats: "None" for a null title, nothing for an empty
+# one, with the uuid for the second of two, and without the last space if claude.ai trimmed it.
+@pytest.mark.parametrize(
+    ("untitled", "old_names", "trims"),
+    [
+        (None, ["Conversation - None"], False),
+        ("", ["Conversation - "], False),
+        ("", ["Conversation -"], True),
+        (None, ["Conversation - None", "Conversation - None-c2"], False),
+        ("", ["Conversation - ", "Conversation - -c2"], False),
+        ("", ["Conversation -", "Conversation - -c2"], True),
+    ],
+    ids=["null", "empty", "empty-trimmed", "two-null", "two-empty", "two-empty-trimmed"],
+)
+def test_migrate_replaces_the_copy_an_earlier_version_left(
+    server, client, untitled, old_names, trims
+):
+    server.trims_names = trims
+    expected = []
+    for number, old_name in enumerate(old_names, start=1):
+        _add_chat(server, f"c{number}", untitled, f"t{number}")
+        server.add_doc(DEST, f"old-{number}", old_name, content="as it was")
+        expected.append((old_name, _markdown(server, f"c{number}")))
+
+    _migrate(client)
+
+    assert _docs(server) == sorted(expected)
+
+    _migrate(client)
+
+    assert _docs(server) == sorted(expected)
+
+
+def test_an_untitled_chat_keeps_its_old_doc_even_if_another_has_the_new_name(server, client):
+    _add_chat(server, "c1", None)
+    server.add_doc(DEST, "old", "Conversation - None", content="as it was")
+    server.add_doc(DEST, "other", "Conversation - Untitled", content="left alone")
+    expected = [
+        ("Conversation - None", _markdown(server, "c1")),
+        ("Conversation - Untitled", "left alone"),
+    ]
+
+    _migrate(client)
+
+    assert _docs(server) == expected
+
+
+def _migrated_before_with_one_titled_untitled(server, untitled: str | None) -> None:
+    """An older untitled chat and a newer one titled "Untitled", as an earlier version left them."""
+    old_name = "Conversation - None" if untitled is None else "Conversation - "
+    _add_chat(server, "c1", untitled, "t1")
+    _add_chat(server, "c2", "Untitled", "t2")
+    server.add_doc(DEST, "old-1", old_name, content="c1 as it was")
+    server.add_doc(DEST, "old-2", "Conversation - Untitled", content="c2 as it was")
+
+
+@pytest.mark.parametrize("untitled", ["", None], ids=["empty", "null"])
+def test_migrate_leaves_a_chat_titled_untitled_its_old_doc(server, client, untitled):
+    _migrated_before_with_one_titled_untitled(server, untitled)
+    old_name = "Conversation - None" if untitled is None else "Conversation - "
+    expected = [
+        (old_name, _markdown(server, "c1")),
+        ("Conversation - Untitled", _markdown(server, "c2")),
+    ]
+
+    _migrate(client)
+
+    assert _docs(server) == expected
+
+    _migrate(client)
+
+    assert _docs(server) == expected
+
+
+@pytest.mark.parametrize("failing_run", [1, 2])
+def test_the_copy_of_a_chat_titled_untitled_survives_its_failed_download(
+    server, client, failing_run
+):
+    _migrated_before_with_one_titled_untitled(server, None)
+    for _ in range(failing_run - 1):
+        _migrate(client)
+    before = dict(_docs(server))["Conversation - Untitled"]
+    server.faults["chat_conversations/c2"] = status(500)
+
+    result = _migrate(client)
+
+    assert [item.id for item in result.not_saved] == ["c2"]
+    assert _docs(server) == [
+        ("Conversation - None", _markdown(server, "c1")),
+        ("Conversation - Untitled", before),
+    ]
+
+
+@pytest.mark.parametrize("untitled_is_older", [True, False], ids=["older", "newer"])
+def test_migrate_tells_an_untitled_chat_from_one_titled_none(server, client, untitled_is_older):
+    _add_chat(server, "c1", None if untitled_is_older else "None", "t1")
+    _add_chat(server, "c2", "None" if untitled_is_older else None, "t2")
+    untitled, named = ("c1", "c2") if untitled_is_older else ("c2", "c1")
+    expected = sorted(
+        [
+            ("Conversation - None", _markdown(server, named)),
+            ("Conversation - Untitled", _markdown(server, untitled)),
+        ]
+    )
+
+    _migrate(client)
+    _migrate(client)
+
+    assert _docs(server) == expected
+
+
+@pytest.mark.parametrize("untitled_is_older", [True, False], ids=["older", "newer"])
+def test_migrate_keeps_apart_the_old_copies_of_an_untitled_chat_and_one_titled_none(
+    server, client, untitled_is_older
+):
+    _add_chat(server, "c1", None if untitled_is_older else "None", "t1")
+    _add_chat(server, "c2", "None" if untitled_is_older else None, "t2")
+    server.add_doc(DEST, "old-1", "Conversation - None", content="as it was")
+    server.add_doc(DEST, "old-2", "Conversation - None-c2", content="as it was")
+    expected = sorted(
+        [
+            ("Conversation - None", _markdown(server, "c1")),
+            ("Conversation - None-c2", _markdown(server, "c2")),
+        ]
+    )
+
+    _migrate(client)
+    _migrate(client)
+
+    assert _docs(server) == expected
+
+
+def test_an_untitled_chat_does_not_take_the_doc_of_one_titled_none(server, client):
+    _add_chat(server, "c2", "None", "t2")
+    _migrate(client)
+    _add_chat(server, "c1", None, "t1")
+    expected = sorted(
+        [
+            ("Conversation - None", _markdown(server, "c2")),
+            ("Conversation - Untitled", _markdown(server, "c1")),
+        ]
+    )
+
     _migrate(client)
 
     assert _docs(server) == expected
