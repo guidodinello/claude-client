@@ -38,6 +38,7 @@ class ItemKind(StrEnum):
     IMAGE = "image"
     MEMORY = "memory"
     FILE = "file"
+    ORGANIZATION = "organization"  # skipped as a whole: nothing in it was asked for
 
 
 class FailureCause(StrEnum):

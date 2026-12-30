@@ -6,12 +6,15 @@ about docs, projects, or conversations — that's the resource classes in `resou
 
 import json
 import os
+from dataclasses import dataclass
 from functools import cached_property
 from http import HTTPStatus
 
 from curl_cffi import requests
 from logger import get_logger
 
+from ._answers import must_be_list
+from ._outcome import listed_id
 from .exceptions import AmbiguousOrgError, AuthError, CloudflareChallengeError, ForbiddenError
 from .models import OrgDict
 
@@ -118,6 +121,20 @@ def _is_cloudflare_challenge(resp: requests.Response) -> bool:
     return any(marker in body for marker in _CHALLENGE_BODY_MARKERS)
 
 
+@dataclass(frozen=True, slots=True)
+class AccountOrgs:
+    """The ids of the account's organizations, by what their `capabilities` say."""
+
+    with_chat: tuple[str, ...]  # with "chat" or "claude_pro": the ones that are pulled
+    without_chat: tuple[str, ...]
+    unreadable: tuple[str, ...]  # `capabilities` is missing, or isn't a list
+
+    @property
+    def skipped(self) -> tuple[str, ...]:
+        """The ones a pull knows nothing about: they aren't asked for anything."""
+        return self.without_chat + self.unreadable
+
+
 class Transport:
     """Owns the session token and does raw HTTP + org resolution."""
 
@@ -142,7 +159,7 @@ class Transport:
         # said "this client is org X" regardless of which token is in use. Only the
         # auto-resolved org list, which can legitimately change with a new token, is
         # invalidated.
-        self.__dict__.pop("_org_ids", None)
+        self.__dict__.pop("account_orgs", None)
 
     def scoped(self, org_id: str) -> "Transport":
         """A transport sharing this account's token but pinned to a specific org."""
@@ -254,24 +271,34 @@ class Transport:
 
     def list_organizations(self) -> list[OrgDict]:
         resp = self.get(f"{BASE_URL}/organizations")
-        return resp.json()
+        return must_be_list(resp.json(), "the organizations")
 
     @cached_property
-    def _org_ids(self) -> list[str]:
-        """Every org uuid on this account with 'chat' or 'claude_pro' capabilities.
+    def account_orgs(self) -> AccountOrgs:
+        """Every org on this account, by whether it has chat.
 
         Cached: an account's org membership doesn't change within a client's lifetime,
         and this backs both `org_id` and `chat_capable_org_ids()` — without caching,
         checking the org count before resolving `org_id` fetches the org list twice.
         """
-        return [
-            str(org["uuid"])
-            for org in self.list_organizations()
-            if "chat" in org.get("capabilities", []) or "claude_pro" in org.get("capabilities", [])
-        ]
+        with_chat, without_chat, unreadable = [], [], []
+        for org in self.list_organizations():
+            org_id = listed_id(org)
+            capabilities = org.get("capabilities")
+            if not isinstance(capabilities, list):
+                logger.warning(
+                    "Skipping organization %s: claude.ai sent it without a list of capabilities",
+                    org_id,
+                )
+                unreadable.append(org_id)
+            elif "chat" in capabilities or "claude_pro" in capabilities:
+                with_chat.append(org_id)
+            else:
+                without_chat.append(org_id)
+        return AccountOrgs(tuple(with_chat), tuple(without_chat), tuple(unreadable))
 
     def chat_capable_org_ids(self) -> list[str]:
-        return list(self._org_ids)
+        return list(self.account_orgs.with_chat)
 
     @property
     def org_id(self) -> str:
@@ -287,11 +314,12 @@ class Transport:
         """
         if self._pinned_org_id is not None:
             return self._pinned_org_id
-        if not self._org_ids:
+        org_ids = self.account_orgs.with_chat
+        if not org_ids:
             raise ValueError("No org found with 'chat' or 'claude_pro' capabilities.")
-        if len(self._org_ids) > 1:
+        if len(org_ids) > 1:
             raise AmbiguousOrgError(
-                f"Account has {len(self._org_ids)} chat-capable orgs and no org is "
+                f"Account has {len(org_ids)} chat-capable orgs and no org is "
                 "pinned; use client.for_project(project_id) or client.scoped(org_id)."
             )
-        return self._org_ids[0]
+        return org_ids[0]

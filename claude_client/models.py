@@ -366,17 +366,22 @@ class AccountPullResult(dict[str, ProjectPullResult]):
 
     Projects can share a name, and then the dict only shows the last one. `projects` has
     one result per listed project, so use it to see them all.
+
+    `orgs` has the organizations that should have been pulled and weren't: it's empty if
+    there's none.
     """
 
     def __init__(self) -> None:
         super().__init__()
         self.projects: list[ProjectPullResult] = []
+        self.orgs = PullReport()
         self.deleted: list[str] = []  # directories pruned because the project is gone
 
     @property
     def not_saved(self) -> list[NotSaved]:
-        """Everything that couldn't be saved, across every project."""
-        return [item for project in self.projects for item in project.not_saved]
+        """The organizations that were missed, and what couldn't be saved of every project."""
+        failed = [item for project in self.projects for item in project.not_saved]
+        return [*self.orgs.not_saved, *failed]
 
     @property
     def unrendered(self) -> list[Unrendered]:

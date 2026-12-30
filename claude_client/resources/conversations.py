@@ -8,7 +8,7 @@ from pathlib import Path
 
 from rich.progress import Progress
 
-from .. import _manifest
+from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have, refuse
 from .._files import media_type, save_download, save_text, suffix_for
 from .._outcome import (
@@ -631,22 +631,31 @@ class ConversationsResource:
         to propagate elsewhere in this SDK. Revisit only if a real multi-org account hits
         this in practice.
 
+        An org whose capabilities can't be read, or that was pulled here before and has no chat
+        now, isn't pulled. It's reported "not_saved" under its org id, and nothing of it is
+        pruned (see `_org_record`).
+
         If the account has no chat-capable org, nothing is written or pruned: it raises
-        NotFoundError if `out_dir` has a backup already, else it warns and returns empty.
+        NotFoundError if `out_dir` has a backup already, else it warns and pulls nothing.
         """
         out = Path(out_dir)
-        org_ids = self._t.chat_capable_org_ids()
-        if not org_ids:
+        orgs = self._t.account_orgs
+        if not orgs.with_chat:
             _manifest.check_no_orgs(out)
-            return PullReport()
+        report = PullReport()
+        recorded = _org_record.load(out)
+        _org_record.report_missing(report, orgs, recorded)
+        if not orgs.with_chat:
+            return report
         out.mkdir(parents=True, exist_ok=True)
 
-        report = PullReport()
-        scoped = {org_id: type(self)(self._t.scoped(org_id)) for org_id in org_ids}
+        scoped = {org_id: type(self)(self._t.scoped(org_id)) for org_id in orgs.with_chat}
         listed = {org_id: resource.list_standalone() for org_id, resource in scoped.items()}
         conv_metas = [conv for convs in listed.values() for conv in convs]
         previous = _manifest.load(out)
         names = _Filenames(conv_metas, previous)
+        listed_ids = {org_id: {conv["uuid"] for conv in convs} for org_id, convs in listed.items()}
+        _org_record.save(out, recorded, listed_ids, orgs, previous.keys())
         entries: dict[str, _manifest.ManifestEntry] = {}
         with Progress() as progress:
             for org_id, resource in scoped.items():
@@ -660,6 +669,8 @@ class ConversationsResource:
                     label=f"Pulling standalone conversations — org {org_id}",
                     report=report,
                 )
+        if prune:
+            entries |= _org_record.entries_to_keep(out, previous, listed_ids, recorded, orgs)
 
         self._save_manifest(
             out, report, conv_metas, entries, previous, names, force=force, prune=prune

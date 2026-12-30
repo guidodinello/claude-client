@@ -16,6 +16,7 @@ import pytest
 from curl_cffi.requests.exceptions import HTTPError
 
 ORG = "org-1"
+ABSENT = object()  # a field that claude.ai leaves out
 ROOT_MESSAGE = "00000000-0000-4000-8000-000000000000"
 IMAGE_BYTES = b"RIFF fake webp"
 PDF_BYTES = b"%PDF fake \xff\x00"
@@ -95,6 +96,7 @@ def image(file_uuid: str) -> dict:
 class FakeClaude:
     def __init__(self) -> None:
         self.orgs: list[str] = [ORG]
+        self.capabilities: dict[str, object] = {}  # an org's, or ABSENT; ["chat"] if not here
         self.projects: dict[str, dict] = {}
         self.docs: dict[str, list[dict]] = {}
         self.conversations: dict[str, dict] = {}
@@ -260,9 +262,7 @@ class FakeClaude:
                 return _misbehave(fault)
         path, _, query = url.removeprefix("https://claude.ai/api/").partition("?")
         if path == "organizations":
-            return FakeResponse.of(
-                [{"uuid": org, "name": org, "capabilities": ["chat"]} for org in self.orgs]
-            )
+            return FakeResponse.of([self._organization(org) for org in self.orgs])
         if re.fullmatch(r"[^/]+/files/[^/]+/preview", path):
             return FakeResponse(IMAGE_BYTES, 200, {"content-type": "image/webp"})
         if document := re.fullmatch(r"[^/]+/files/([^/]+)/document_pdf", path):
@@ -299,6 +299,11 @@ class FakeClaude:
             case ["melange", verb]:
                 return self._melange(org, verb, payload or {})
         pytest.fail(f"unexpected URL {url}")  # not an Exception, like the one above
+
+    def _organization(self, org: str) -> dict:
+        capabilities = self.capabilities.get(org, ["chat"])
+        known = {} if capabilities is ABSENT else {"capabilities": capabilities}
+        return {"uuid": org, "name": f"{org}'s name", **known}
 
     def _page(self, chats: list[dict], query: str) -> tuple[list[dict], bool]:
         """The chats a listing's `limit` and `offset` ask for, and whether there are more."""

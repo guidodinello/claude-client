@@ -8,7 +8,7 @@ from curl_cffi import requests
 from logger import get_logger
 from rich.progress import Progress
 
-from .. import _manifest
+from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have, refuse
 from .._files import save_text
 from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, listed_id
@@ -146,14 +146,24 @@ class MemoryResource:
         shows that it had entries before, it's reported "not_saved" under its org id, and
         its local files are left alone. Any other listing error propagates.
 
+        An org whose capabilities can't be read, or that has files here and no chat now, isn't
+        pulled: it's reported the same way, and its local files are left alone too.
+
         Returns `{"{org_id}{path}": status}`. A file that couldn't be read or written is
         "failed", one with an unsafe remote path "rejected"; both keep any previous local
         copy, and the result's `not_saved` list has the reason.
         """
         out = Path(out_dir)
         report = PullReport()
+        orgs = self._t.account_orgs
+        known = {
+            org_id
+            for org_id in orgs.without_chat
+            if _manifest.stays_inside(out, org_id) and _manifest.has_a_backup(out / org_id)
+        }
+        _org_record.report_missing(report, orgs, known)
         with Progress() as progress:
-            for org_id in self._t.chat_capable_org_ids():
+            for org_id in orgs.with_chat:
                 scoped = type(self)(self._t.scoped(org_id))
                 try:
                     listed = scoped.list_entries()
