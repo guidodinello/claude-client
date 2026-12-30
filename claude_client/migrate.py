@@ -1,11 +1,69 @@
 """Migrate a project's content from one Claude.ai account/org to another."""
 
+import re
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+
 from rich.progress import track
 
-from ._outcome import FailureCause, ItemKind, NotSaved, PullReport, item_failure
+from ._outcome import FailureCause, ItemKind, NotSaved, PullReport, item_failure, listed_id
 from .client import ClaudeClient
-from .models import MigrationResult
+from .models import DocDict, MigrationResult
 from .render import conversation_filename, conversation_to_markdown
+
+_MEMORY_NAME = "Project Memory (migrated)"
+_EXTENSION = re.compile(r"\.[A-Za-z][A-Za-z0-9]*$")
+
+
+def _oldest_first(listing: Sequence[Mapping]) -> list[Mapping]:
+    return sorted(listing, key=lambda item: (item.get("created_at") or "", listed_id(item)))
+
+
+def _doc_names(doc: Mapping) -> tuple[str, str, str]:
+    """A doc's uuid, the name it has, and that name with its uuid before the extension."""
+    uuid = listed_id(doc)
+    name = doc.get("file_name") or uuid
+    extension = _EXTENSION.search(name)
+    cut = extension.start() if extension else len(name)
+    return uuid, name, f"{name[:cut]}-{uuid}{name[cut:]}"
+
+
+def _appended_names(uuid: str, name: str) -> tuple[str, str, str]:
+    """The same for what isn't a file: a title can have dots, so the uuid goes at the end."""
+    return uuid, name, f"{name}-{uuid}"
+
+
+def _choose_names(
+    wanted: Sequence[tuple[str, str, str]], at_dest: Sequence[DocDict]
+) -> dict[str, str]:
+    """
+    The name each item gets at the destination, so that no upload replaces another one.
+
+    `wanted` has (uuid, name, name with the uuid) for every item, in order of preference: of
+    those with one name, the first keeps it. Names are compared without surrounding spaces,
+    in case claude.ai trims them.
+    """
+    spellings: defaultdict[str, list[str]] = defaultdict(list)
+    for doc in at_dest:
+        if isinstance(name := doc.get("file_name"), str):
+            spellings[name.strip()].append(name)
+    reserved = {with_uuid.strip() for _, _, with_uuid in wanted}
+    taken: set[str] = set()
+    names = {}
+    for uuid, name, with_uuid in wanted:
+        key = name.strip()
+        if (
+            with_uuid.strip() in spellings  # an earlier run already put it there
+            or len(spellings.get(key, ())) > 1  # no telling which of them is its copy
+            or key in taken
+            or key in reserved
+        ):
+            name, key = with_uuid, with_uuid.strip()
+        taken.add(key)
+        there = spellings.get(key)
+        # `push_content` compares exactly, so it needs the spelling the destination has.
+        names[uuid] = there[0] if there and name not in there else name
+    return names
 
 
 def migrate_project(
@@ -25,29 +83,57 @@ def migrate_project(
     it's likewise uploaded as a doc snapshot rather than restored as live memory.
 
     Uses upsert semantics throughout, so re-running is safe and won't duplicate docs.
+
+    No two items of one run get the same name. Of the docs, conversations and memory that
+    would, the oldest doc keeps it (else the oldest conversation) and each of the others gets
+    its uuid added, which it then keeps on later runs. So does every one of them if the
+    destination already has two docs with that name, and neither of those is touched.
+
+    Between runs, an item can still replace another one's copy: if that one was deleted at
+    the source or came from another source project, or if the name changed hands, say to an
+    older conversation that was moved into the project.
+
     Returns a summary count per category. A conversation that can't be fetched is left out
     and listed in the result's `not_saved`, unless the error stops the run (an expired
     token, a Cloudflare block). So is a doc that comes without its content, which would
-    replace a good one in the destination, and a memory missing from the answer. A failed
-    upload always raises.
+    replace a good one in the destination, and a description, instructions or memory missing
+    from the answer (an empty one is normal, and isn't listed). A failed upload always raises.
 
     Does no org scoping of its own — `source` and `dest` must already be pinned to
     the org that owns their respective project (e.g. via `ClaudeClient.for_project`
     or `.scoped`). On a multi-org account, passing unpinned clients raises
     `AmbiguousOrgError` from the first project-scoped call.
     """
+    counts = MigrationResult()
+    report = PullReport()
+
     project = source.projects.get(source_project_id)
+    for key, name in (("description", "description"), ("prompt_template", "instructions")):
+        if key not in project:
+            missing = FailureCause.CONTENT_MISSING
+            report.fail(NotSaved(ItemKind.PROJECT, source_project_id, name, missing))
     description = project.get("description") or None
     instructions = project.get("prompt_template") or None
+
+    # Every name is chosen before the first write, from the listings alone: an item that then
+    # fails to download still holds its name, so no other one takes it.
+    docs = source.docs.list(source_project_id)
+    convs = source.conversations.list(source_project_id) if include_conversations else []
+    wanted = [_doc_names(doc) for doc in _oldest_first(docs)]
+    wanted += [
+        _appended_names(listed_id(conv), f"Conversation - {conv.get('name', 'Untitled')}")
+        for conv in _oldest_first(convs)
+    ]
+    if include_memory:
+        wanted.append(_appended_names(source_project_id, _MEMORY_NAME))
+    names = _choose_names(wanted, dest.docs.list(dest_project_id))
+
     if description is not None or instructions is not None:
         # The API rejects a PUT with no fields ("must update at least one field"),
         # so skip the call entirely when the source has nothing to copy.
         dest.projects.update(dest_project_id, description=description, instructions=instructions)
 
-    counts = MigrationResult()
-    report = PullReport()
-
-    for meta in track(source.docs.list(source_project_id), description="Migrating docs…"):
+    for meta in track(docs, description="Migrating docs…"):
         uuid = meta["uuid"]
         doc = source.docs.get(source_project_id, uuid)
         content = doc.get("content")
@@ -55,11 +141,10 @@ def migrate_project(
             name = meta.get("file_name") or uuid
             report.fail(NotSaved(ItemKind.DOC, uuid, name, FailureCause.CONTENT_MISSING))
             continue
-        dest.docs.push_content(dest_project_id, content, doc["file_name"])
+        dest.docs.push_content(dest_project_id, content, names[uuid])
         counts["docs"] += 1
 
     if include_conversations:
-        convs = source.conversations.list(source_project_id)
         for conv_meta in track(convs, description="Migrating conversations…"):
             uuid = conv_meta["uuid"]
             try:
@@ -69,8 +154,7 @@ def migrate_project(
                 report.fail(item_failure(ItemKind.CONVERSATION, uuid, name, exc))
                 continue
             content = conversation_to_markdown(conv)
-            file_name = f"Conversation - {conv.get('name', 'Untitled')}"
-            dest.docs.push_content(dest_project_id, content, file_name)
+            dest.docs.push_content(dest_project_id, content, names[uuid])
             counts["conversations"] += 1
 
     if include_memory:
@@ -80,7 +164,7 @@ def migrate_project(
             missing = FailureCause.CONTENT_MISSING
             report.fail(NotSaved(ItemKind.MEMORY, source_project_id, "Project Memory", missing))
         elif memory:
-            dest.docs.push_content(dest_project_id, memory, "Project Memory (migrated)")
+            dest.docs.push_content(dest_project_id, memory, names[source_project_id])
             counts["memory"] += 1
 
     counts.not_saved = report.not_saved

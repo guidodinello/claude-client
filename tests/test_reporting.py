@@ -1364,32 +1364,22 @@ def test_export_without_a_key_fails_and_keeps_the_previous_file(
     assert server.chat_requests() == []
 
 
-@pytest.fixture()
-def uploads(monkeypatch):
-    """What `docs.push_content` was asked to upload, as {name: content}."""
-    pushed: dict[str, str] = {}
-
-    def push_content(_self, _project_id: str, content: str, name: str) -> None:
-        pushed[name] = content
-
-    monkeypatch.setattr(DocsResource, "push_content", push_content)
-    return pushed
-
-
 @pytest.mark.parametrize("failure", CHAT_FAULTS)
-def test_migrate_names_the_chat_it_could_not_fetch(server, client, uploads, failure):
+def test_migrate_names_the_chat_it_could_not_fetch(server, client, failure):
     fault, cause = CHAT_FAULTS[failure]
     _two_chats_one_broken(server, fault)
+    server.add_project("p2")
 
     result = migrate_project(client, P, client, "p2")
 
     assert _reported(result) == [("conversation", BAD, cause)]
     assert result == {"docs": 0, "conversations": 1, "memory": 0}
-    assert list(uploads) == ["Conversation - good"]
+    assert [doc["file_name"] for doc in server.docs["p2"]] == ["Conversation - good"]
 
 
 def test_migrate_stops_when_the_destination_refuses_an_upload(server, client, monkeypatch):
     server.add_project(P)
+    server.add_project("p2")
     server.add_chat(GOOD, "good", project=P)
 
     def refuse(*_args) -> None:
@@ -1402,8 +1392,9 @@ def test_migrate_stops_when_the_destination_refuses_an_upload(server, client, mo
 
 
 @pytest.mark.parametrize("failure", RUN_FAILURES)
-def test_an_expired_token_stops_export_and_migrate(server, client, uploads, failure):
+def test_an_expired_token_stops_export_and_migrate(server, client, failure):
     _two_chats_one_broken(server, RUN_FAILURES[failure])
+    server.add_project("p2")
 
     with pytest.raises(AuthError):
         client.projects.export_data(P)
@@ -1413,7 +1404,7 @@ def test_an_expired_token_stops_export_and_migrate(server, client, uploads, fail
 
 @pytest.mark.parametrize("something_failed", [False, True])
 def test_cli_migrate_exits_one_only_if_a_chat_is_missing(
-    server, uploads, monkeypatch, capsys, something_failed
+    server, monkeypatch, capsys, something_failed
 ):
     source, dest = (f"00000000-0000-4000-8000-00000000000{number}" for number in (1, 2))
     server.add_project(source)

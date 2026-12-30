@@ -91,6 +91,7 @@ claude-client project migrate <source> <dest> \
   --dest-token sk-ant-sid01-...
 
 # Skip conversations or memory during migration
+# (see "What a migration uploads" for how two items with one name are told apart)
 claude-client project migrate <source> <dest> --dest-token ... --no-conversations --no-memory
 
 # Conversation operations
@@ -141,6 +142,7 @@ project = client.projects.get(project_id)
 client.projects.update(project_id, description="New description")
 
 # Docs — push always upserts (replaces any existing doc with the same name)
+# A file goes up exactly as it is. One that isn't UTF-8 raises UploadError, and nothing is sent.
 client.docs.push(project_id, "notes.md")
 # create is one POST: it never lists, replaces or deletes, so two docs can share a name.
 # UploadError can mean the doc was created anyway; its message says so.
@@ -231,6 +233,37 @@ source = ClaudeClient(source_token, org_id=source_org_id)
 dest = ClaudeClient(dest_token, org_id=dest_org_id)
 migrate_project(source, source_project_id, dest, dest_project_id)
 ```
+
+### What a migration uploads
+
+The source's docs, each conversation as a doc called `Conversation - <title>`, and the memory as
+a doc called `Project Memory (migrated)`. The description and instructions are set on the
+destination project. A doc with the same name there is replaced, so running it again doesn't
+duplicate anything.
+
+Two items of one migration never replace each other. If they share a name, the oldest doc keeps
+it (else the oldest conversation), and each of the others gets its uuid added:
+`notes-<uuid>.md`, `Conversation - Plan-<uuid>`. Spaces around a name don't tell two apart.
+
+| Between two runs | At the destination |
+|---|---|
+| Nothing changed | The same docs, with the same names |
+| A newer item of the same kind takes a name | The older one keeps its doc, and the newer one arrives with its uuid |
+| One of the two is deleted | The other keeps the name it had. The deleted one's copy stays |
+| It already has two docs with a name | Neither is touched. The item arrives under its uuid name |
+
+What it can't tell apart:
+
+- **Two source projects into one destination:** same-name docs replace each other, as if it were
+  one project run twice.
+- **A deleted item and a new one with its name:** the new one replaces the old copy.
+- **A doc replaced at the source by `push`** has a new uuid. If it had a uuid name, the old copy
+  stays as an extra doc.
+- **A name that changes hands** (an older chat is moved into the project, or a new doc is
+  called like a chat's doc) goes to another item, which replaces the old copy. The item that
+  had it arrives under its uuid name. If it fails to download, it's listed as not saved, and
+  a later run brings it. With `--no-conversations` or `--no-memory`, a skipped one isn't
+  reported: only a run that includes it restores it.
 
 ### What a pull reports
 
@@ -336,10 +369,10 @@ no images, so each one shows as `[Image not downloaded: name]`, and they don't r
 unrendered. `project export` and `project migrate` do name each conversation they couldn't fetch:
 the CLI writes the rest, lists them on stderr and exits 1; in Python they're in the `not_saved` of
 `export_data` and `migrate_project` (`export` only returns the text). They do the same with a
-knowledge doc that comes without its content, and `project migrate` with a memory that's missing
-from the answer: neither is copied as if it were empty. `project export` fails, and writes nothing,
-if the description, instructions, memory or controls are missing from the answer. An unknown
-*field* inside a part of a known type isn't noticed.
+knowledge doc that comes without its content, and `project migrate` with a description,
+instructions or memory missing from the answer: none is copied as if it were empty. `project export`
+fails, and writes nothing, if the description, instructions, memory or controls are missing from the
+answer. An unknown *field* inside a part of a known type isn't noticed.
 
 ### A project's uploaded files
 
