@@ -236,19 +236,19 @@ class Transport:
             # still carry a JSON body (e.g. its WAF block format), which would
             # otherwise slip past as "app-layer" and get misreported as a token error.
             if _is_cloudflare_challenge(resp):
-                raise CloudflareChallengeError(_CLOUDFLARE_ERROR_MSG)
+                raise CloudflareChallengeError(_CLOUDFLARE_ERROR_MSG, status_code=resp.status_code)
             if _is_invalid_session(resp):
                 raise AuthError(_TOKEN_ERROR_MSG)
             if _is_app_layer_json(resp):
                 raise ForbiddenError(_FORBIDDEN_ERROR_MSG, by_claude=True)
-            raise CloudflareChallengeError(_UNKNOWN_BLOCK_ERROR_MSG)
+            raise CloudflareChallengeError(_UNKNOWN_BLOCK_ERROR_MSG, status_code=resp.status_code)
         # A real 503/429 from claude.ai's own app layer falls through untouched;
         # raise_for_status() reports it as the HTTP error it actually is.
         if resp.status_code in (
             HTTPStatus.SERVICE_UNAVAILABLE,
             HTTPStatus.TOO_MANY_REQUESTS,
         ) and _is_cloudflare_challenge(resp):
-            raise CloudflareChallengeError(_CLOUDFLARE_ERROR_MSG)
+            raise CloudflareChallengeError(_CLOUDFLARE_ERROR_MSG, status_code=resp.status_code)
 
     # ------------------------------------------------------------------- org
 

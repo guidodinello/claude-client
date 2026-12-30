@@ -3,7 +3,9 @@
 import argparse
 from unittest.mock import MagicMock, patch
 
-from claude_client.cli import _client, _project_list, _project_show
+import pytest
+
+from claude_client.cli import _client, _docs_push, _project_list, _project_show
 
 ORG_ID = "org-uuid"
 OTHER_ORG_ID = "other-org-uuid"
@@ -94,3 +96,20 @@ def test_project_show_prints_archived_only_when_archived(mock_client, capsys):
     mock_client.return_value.projects.get.return_value = {**project, "archived_at": None}
     _project_show(argparse.Namespace(token=TOKEN, project_id="old-proj"))
     assert "Archived" not in capsys.readouterr().out
+
+
+@patch("claude_client._transport.requests")
+def test_docs_push_unreadable_201_exits_with_an_error(mock_req, tmp_path):
+    file = tmp_path / "notes.md"
+    file.write_text("hello world")
+    mock_req.get.side_effect = [
+        _mock_response(ORGS_RESPONSE),  # chat_capable_org_ids()
+        _mock_response([]),  # docs.list() — nothing to replace
+    ]
+    resp = _mock_response(None, status_code=201)
+    resp.json.side_effect = ValueError("bad json")
+    mock_req.post.return_value = resp
+    args = argparse.Namespace(token=TOKEN, project_id=PROJECT_ID, file=str(file), name=None)
+
+    with pytest.raises(SystemExit, match="Error: .*the doc may already exist"):
+        _docs_push(args)
