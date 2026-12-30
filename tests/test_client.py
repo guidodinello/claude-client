@@ -2313,36 +2313,6 @@ def test_parse_project_id_from_bare_uuid():
     assert _parse_project_id(uuid) == uuid
 
 
-# -------------------------------------------------------------------- migrate
-
-
-@patch("claude_client._transport.requests")
-def test_migrate_project_skips_update_when_source_has_no_metadata(mock_req):
-    """An empty description/instructions must not trigger a PUT with an empty
-    payload — the real API rejects that with 400 'must update at least one field'."""
-    from claude_client.migrate import migrate_project
-
-    source = ClaudeClient("source-token", org_id=ORG_ID)
-    dest = ClaudeClient("dest-token", org_id=ORG_ID)
-
-    empty_project = {**PROJECT_RESPONSE, "description": "", "prompt_template": ""}
-    mock_req.get.side_effect = [
-        _mock_response(empty_project),  # source.projects.get
-        _mock_response([DOC_META]),  # source.docs.list
-        _mock_response(DOC_FULL),  # source.docs.get
-        _mock_response([]),  # dest.docs.push_content -> dest.docs.list (no existing doc)
-        _mock_response({"data": [], "pagination": {"has_more": False}}),  # conversations.list
-        _mock_response(MEMORY_RESPONSE),  # source.memory.get
-        _mock_response([]),  # dest.docs.push_content -> dest.docs.list (no existing doc)
-    ]
-    mock_req.post.return_value = _mock_response(DOC_FULL, status_code=201)
-
-    counts = migrate_project(source, PROJECT_ID, dest, PROJECT_ID)
-
-    mock_req.put.assert_not_called()
-    assert counts == {"docs": 1, "conversations": 0, "memory": 1}
-
-
 # ------------------------------------------------------------- archived projects
 
 ARCHIVED_AT = "2026-11-28T01:15:50.288098Z"

@@ -277,7 +277,8 @@ class ProjectExport:
 class MigrationResult(dict[str, int]):
     """
     What `migrate_project` copied: `{category: count}`, plus `not_saved` for what it didn't:
-    the conversations it couldn't fetch, and a doc or a memory that came without its content.
+    the conversations it couldn't fetch, a doc or a memory that came without its content, and
+    a description or instructions missing from the answer.
     """
 
     def __init__(self) -> None:

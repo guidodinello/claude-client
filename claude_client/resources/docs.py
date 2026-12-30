@@ -136,11 +136,21 @@ class DocsResource:
         return new_doc
 
     def push(self, project_id: str, file_path: str | Path, *, name: str | None = None) -> DocDict:
-        """Upsert a doc from a local file."""
+        """
+        Upsert a doc from a local file, with its text exactly as it is, line endings included.
+
+        Raises `UploadError` if the file isn't UTF-8, before anything is sent: leaving the
+        other bytes out would replace a good doc with damaged text.
+        """
         path = Path(file_path)
         if not path.exists():
             raise FileNotFoundError(f"File not found: {file_path}")
-        content = path.read_text(encoding="utf-8", errors="ignore")
+        try:
+            content = path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise UploadError(
+                f"'{path.name}' isn't UTF-8 (at byte {exc.start}), so it wasn't uploaded"
+            ) from exc
         return self.push_content(project_id, content, name or path.name)
 
     def push_many(
