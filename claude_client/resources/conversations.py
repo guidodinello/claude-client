@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import shutil
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -563,7 +564,8 @@ class ConversationsResource:
             )
         return report
 
-    def list_standalone(self) -> list[ConversationDict]:
+    # `builtins.`: after `def list` above, mypy reads a plain `list` as that method.
+    def list_standalone(self) -> builtins.list[ConversationDict]:
         """
         Every conversation in this org NOT in a project.
 
