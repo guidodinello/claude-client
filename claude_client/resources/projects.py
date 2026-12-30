@@ -456,7 +456,9 @@ class ProjectsResource:
 
         scoped: dict[str, ProjectsResource] = {}
         # uuids confirmed present this run — see docs.py::pull for why this is kept
-        # separate from what gets saved.
+        # separate from what gets saved. Before pruning, it also gets the ones to keep because
+        # their organization was skipped, or may have been: they weren't listed, and without
+        # them their backup would be pruned.
         entries: dict[str, _manifest.ManifestEntry] = {}
         with Progress() as progress:
             overall = progress.add_task("Pulling projects", total=len(projects))

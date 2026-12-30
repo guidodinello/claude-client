@@ -164,15 +164,17 @@ def prune_targets(
     directory: Path | None = None,
 ) -> list[tuple[str, str]]:
     """
-    (uuid, filename) pairs from a prior manifest that no longer belong to any uuid
-    confirmed present this run.
+    (uuid, filename) pairs from a prior manifest that no longer belong to any uuid in
+    `current`.
 
-    `current` must contain only uuids actually confirmed present this run (fetched,
-    skipped-as-unchanged, or carried forward after a fetch failure) — NOT the full
-    manifest to be saved, which may also carry forward stale entries for uuids absent
-    from the remote list entirely (see callers). Covers both genuine deletions (uuid
-    absent from `current`) and renames (uuid still present but resolved to a different
-    filename this run — the old filename is now an orphan). Never returns a filename
+    `current` must contain only what has to stay: the uuids confirmed present this run
+    (fetched, skipped-as-unchanged, or carried forward after a fetch failure), plus the ones
+    that weren't listed because their organization was skipped, or may have been
+    (`_org_record.entries_to_keep`). Without those, a skipped organization's backup would be
+    pruned. It's NOT the full manifest to be saved, which may also carry forward stale entries
+    for uuids absent from the remote list entirely (see callers). Covers both genuine
+    deletions (uuid absent from `current`) and renames (uuid still present but resolved to a
+    different filename this run — the old filename is now an orphan). Never returns a filename
     that some *other* uuid claims in `current`: that guards against pruning a file that
     was just written under a reused/colliding name (e.g. a freed filename picked up by
     a new doc, or a slugify collision across orgs).

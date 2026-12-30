@@ -345,7 +345,7 @@ It's reported, with or without `prune`, if it should have been there:
 | Its `capabilities` are missing, or aren't a list | `organization <id>: malformed (capabilities)` |
 | It has no chat, but it was pulled into this folder before | `organization <id>: listing gone (no chat)` |
 | It has no chat, and was never pulled here | Not reported: it's normal, like one only for the API |
-| It's no longer on the account | Not reported: `prune` deletes what it had, like anything gone from the web |
+| It's no longer on the account | Not reported: `prune` deletes its projects and standalone chats, like anything gone from the web. `memory.pull` never looks at its folder, so its memory files stay until you delete them by hand |
 
 To know where each item came from, `pull_all` and `pull_standalone` keep a `.claude-pull-orgs.json`
 next to the manifest, with the ids that each organization listed. For an item that's gone from the
