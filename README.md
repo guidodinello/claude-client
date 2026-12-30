@@ -354,17 +354,22 @@ as a placeholder:
 | Any other uploaded file, or a file a tool made | `[File not downloaded: name]` |
 | Link in a tool result | `- [title](url)`, never fetched |
 | Thinking without its text | Its summary, or `[Thinking: no text provided]` |
+| An attachment with an empty text | `[Attachment: name, no text provided]` |
 | A null title | `Untitled`, also in the file name |
 | Half an emoji, which no file can hold | Its escape: `\ud83d` (in docs, `project.md` and memory files too) |
 | A part of a type this client doesn't know | `[Not shown: block of type "x"]` |
-| A text, a tool call or a tool result that came without its text, input or content, or with a null one | `[Not shown: block of type "text"]` (a tool call's also has its name) |
+| A text, a tool call, a tool result or an attachment that came without its text, input or content, or with a null one | `[Not shown: block of type "text"]` (a tool call's and an attachment's also have their name) |
 | A message that came without content, or with a null one | Its top-level text, or `[Not shown: message without content]` |
 | A message whose parent is missing | In full, in a last section |
 
 A chat that comes without its list of messages is `not_saved`, and its old copy is kept. So is one
 with nothing to show, because at least one message or part lost its content and no other has any: it
-would replace a good copy with a mark. Only a missing or null field counts as lost. An empty one is
-normal, and leaves no mark.
+would replace a good copy with a mark. The mark of an image or a file that wasn't downloaded doesn't
+count as something to show, but the one of a type this client doesn't know does.
+
+Only a missing or null field counts as lost. An empty one is normal, and leaves no mark, except an
+attachment's text and a thinking block's (see the table). A chat that lost nothing is always saved,
+even if it only has images.
 
 A chat that has something to show but came with a part or a message's content missing is saved, with
 the mark, and fetched again by every run until it comes whole.
@@ -383,7 +388,8 @@ the CLI writes the rest, lists them on stderr and exits 1; in Python they're in 
 `export_data` and `migrate_project` (`export` only returns the text). They do the same with a
 knowledge doc that comes without its content, and `project migrate` with a description,
 instructions or memory missing from the answer: none is copied as if it were empty. `project migrate`
-also leaves out and names a conversation with nothing to show but marks, like a pull. `project export`
+also leaves out and names a conversation that lost content and has nothing else to show, like a pull.
+If images are all it has left, it's left out too, since a migration saves none. `project export`
 fails, and writes nothing, if the description, instructions, memory or controls are missing from the
 answer. An unknown *field* inside a part of a known type isn't noticed.
 

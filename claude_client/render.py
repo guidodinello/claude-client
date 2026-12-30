@@ -59,7 +59,8 @@ class RenderedConversation:
     the rest of what's in `unrendered`.
 
     `came_empty` is True if, on top of that, nothing else in the conversation has anything to
-    show: the markdown only has marks, so it isn't worth replacing a good copy with.
+    show: the markdown only has marks, of that or of images and files that weren't downloaded,
+    so it isn't worth replacing a good copy with.
     """
 
     markdown: str
@@ -241,14 +242,15 @@ class _MessageFormatter:
     Formats messages, counting in `unrendered` whatever it doesn't understand.
 
     It also notes if anything came without its content (`incomplete`), and if anything is
-    really shown (`has_content`), which the mark of a content that isn't there is not.
+    really shown (`has_content`). The mark of a content that isn't there doesn't count, nor
+    does the one of an image or a file that wasn't downloaded.
     """
 
     saved_images: Mapping[str, str]
     unrendered: UnrenderedCounts = field(default_factory=Counter)
     incomplete: bool = False
     has_content: bool = False
-    hollow_marks: int = 0  # the marks so far of a content that isn't there
+    hollow_marks: int = 0  # the marks so far that don't count as something shown
 
     @property
     def came_empty(self) -> bool:
@@ -329,11 +331,13 @@ class _MessageFormatter:
                 line = _format_knowledge(item)
             case "local_resource":
                 name = _text_field(item, "name") or _text_field(item, "file_path")
-                line = _not_downloaded("File", name or "unnamed")
+                line = self.not_downloaded("File", name or "unnamed")
             case "image":
                 line = self.format_image(item)
             case kind if not text:
                 line = self.not_shown(UnrenderedPart.RESULT_ITEM, kind)
+        if text:  # noted here, or the mark of a file next to it would hide it
+            self.has_content = True
         return "\n".join(part for part in (line, text) if part)
 
     def format_attachment(self, attachment: AttachmentDict) -> str:
@@ -343,10 +347,15 @@ class _MessageFormatter:
             return f"{header}\n{_format_fenced(text)}"
         if _text_field(attachment, "file_kind"):
             return ""  # a file: `format_file` shows it
-        if isinstance(attachment, dict) and attachment.get("extracted_content", 0) in ("", None):
-            self.hollow_marks += 1
-            return f"[Attachment: {_label(name or 'unnamed')}, no text provided]"
-        return self.not_shown(UnrenderedPart.ATTACHMENT, _text_field(attachment, "file_type"), name)
+        kind = _text_field(attachment, "file_type")
+        if isinstance(attachment, dict):
+            match attachment.get("extracted_content"):
+                case None:
+                    return self.without_content(UnrenderedPart.ATTACHMENT, kind, name)
+                case "":
+                    self.hollow_marks += 1
+                    return f"[Attachment: {_label(name or 'unnamed')}, no text provided]"
+        return self.not_shown(UnrenderedPart.ATTACHMENT, kind, name)
 
     def format_file(self, file: ChatFileDict) -> str:
         name = _text_field(file, "file_name")
@@ -354,7 +363,7 @@ class _MessageFormatter:
             case "image":
                 return self.format_image(file)
             case "blob":
-                return _not_downloaded("File", name or "unnamed")
+                return self.not_downloaded("File", name or "unnamed")
             case kind:
                 return self.not_shown(UnrenderedPart.FILE, kind, name)
 
@@ -362,7 +371,11 @@ class _MessageFormatter:
         name = image.get("file_name", "image")
         name = name if isinstance(name, str) else "image"
         path = self.saved_images.get(_text_field(image, "file_uuid"))
-        return f"![{_label(name)}]({path})" if path else _not_downloaded("Image", name)
+        return f"![{_label(name)}]({path})" if path else self.not_downloaded("Image", name)
+
+    def not_downloaded(self, kind: str, name: str) -> str:
+        self.hollow_marks += 1
+        return _not_downloaded(kind, name)
 
     def not_shown(self, part: UnrenderedPart, kind: str, name: str = "") -> str:
         """Count a part this module doesn't understand, and return the mark it leaves."""
