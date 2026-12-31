@@ -74,7 +74,7 @@ def _is_invalid_session(resp: requests.Response) -> bool:
     """True if a 403 says the session token itself is invalid. False for any odd body."""
     try:
         body = resp.json()
-    except (UnicodeDecodeError, ValueError):
+    except UnicodeDecodeError, ValueError:
         return False
     match body:
         case {"error": {"details": {"error_code": code}}}:
@@ -98,7 +98,7 @@ def _is_app_layer_json(resp: requests.Response) -> bool:
         return False
     try:
         return isinstance(resp.json(), dict)
-    except (UnicodeDecodeError, ValueError):
+    except UnicodeDecodeError, ValueError:
         return False
 
 
@@ -117,7 +117,7 @@ def _is_cloudflare_challenge(resp: requests.Response) -> bool:
         return False
     try:
         body = resp.text
-    except (UnicodeDecodeError, ValueError):
+    except UnicodeDecodeError, ValueError:
         return False
     return any(marker in body for marker in _CHALLENGE_BODY_MARKERS)
 
@@ -162,7 +162,7 @@ class Transport:
         # invalidated.
         self.__dict__.pop("account_orgs", None)
 
-    def scoped(self, org_id: str) -> "Transport":
+    def scoped(self, org_id: str) -> Transport:
         """A transport sharing this account's token but pinned to a specific org."""
         return Transport(self._session_token, org_id=org_id)
 

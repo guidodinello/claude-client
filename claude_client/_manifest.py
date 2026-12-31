@@ -6,8 +6,6 @@ deleted or renamed item's local path stays recoverable even when the filename sc
 only disambiguates on collision (see `docs.py::_resolve_doc_filenames`).
 """
 
-from __future__ import annotations
-
 import json
 import shutil
 from collections.abc import Mapping, Sequence

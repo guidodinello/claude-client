@@ -1,5 +1,4 @@
-from __future__ import annotations
-
+import builtins
 import re
 from collections.abc import Collection
 from pathlib import Path
@@ -152,7 +151,8 @@ class FilesResource:
     def __init__(self, transport: Transport) -> None:
         self._t = transport
 
-    def list(self, project_id: str) -> list[ProjectFileDict]:
+    # `builtins.`: in this class's signatures a plain `list` is this method.
+    def list(self, project_id: str) -> builtins.list[ProjectFileDict]:
         """List a project's uploaded files. Scoped to the transport's org."""
         resp = self._t.get(f"{BASE_URL}/organizations/{self._t.org_id}/projects/{project_id}/files")
         return _listed_files(resp.json())

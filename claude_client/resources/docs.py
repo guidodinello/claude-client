@@ -1,5 +1,4 @@
-from __future__ import annotations
-
+import builtins
 import re
 from collections.abc import Sequence
 from http import HTTPStatus
@@ -63,7 +62,8 @@ class DocsResource:
     def __init__(self, transport: Transport) -> None:
         self._t = transport
 
-    def list(self, project_id: str) -> list[DocDict]:
+    # `builtins.`: in this class's signatures a plain `list` is this method.
+    def list(self, project_id: str) -> builtins.list[DocDict]:
         """List a project's docs. Scoped to the transport's org — see class docstring."""
         resp = self._t.get(f"{BASE_URL}/organizations/{self._t.org_id}/projects/{project_id}/docs")
         return must_be_list(resp.json(), "the project's docs")

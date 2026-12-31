@@ -1,5 +1,4 @@
-from __future__ import annotations
-
+import builtins
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -148,7 +147,8 @@ class ProjectsResource:
 
     # --------------------------------------------------------------- lookup
 
-    def list(self, *, org_id: str | None = None) -> list[tuple[str, ProjectDict]]:
+    # `builtins.`: in this class's signatures a plain `list` is this method.
+    def list(self, *, org_id: str | None = None) -> builtins.list[tuple[str, ProjectDict]]:
         """
         List projects as (org_id, project) pairs.
 

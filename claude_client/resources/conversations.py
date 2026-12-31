@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import builtins
 import shutil
 from collections import Counter, defaultdict
@@ -178,7 +176,8 @@ class ConversationsResource:
         must_have(pagination, "has_more", what)
         return Page(data=must_be_list(must_have(raw, "data", what), what), pagination=pagination)
 
-    def list(self, project_id: str) -> list[ConversationDict]:
+    # `builtins.`: in this class's signatures a plain `list` is this method.
+    def list(self, project_id: str) -> builtins.list[ConversationDict]:
         """
         Fetch every conversation in a project, handling pagination internally.
 
@@ -290,7 +289,7 @@ class ConversationsResource:
 
     def _pull_conversations(
         self,
-        conv_metas: list[ConversationDict],
+        conv_metas: builtins.list[ConversationDict],
         out: Path,
         previous: dict[str, _manifest.ManifestEntry],
         names: _Filenames,
@@ -423,7 +422,7 @@ class ConversationsResource:
     def _save_manifest(
         out: Path,
         report: PullReport,
-        conv_metas: list[ConversationDict],
+        conv_metas: builtins.list[ConversationDict],
         entries: dict[str, _manifest.ManifestEntry],
         previous: dict[str, _manifest.ManifestEntry],
         names: _Filenames,
@@ -565,7 +564,6 @@ class ConversationsResource:
             )
         return report
 
-    # `builtins.`: after `def list` above, mypy reads a plain `list` as that method.
     def list_standalone(self) -> builtins.list[ConversationDict]:
         """
         Every conversation in this org NOT in a project.
