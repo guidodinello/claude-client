@@ -440,7 +440,7 @@ class ProjectsResource:
         out_root = Path(out_dir)
         orgs = self._t.account_orgs
         if not orgs.with_chat:
-            _manifest.check_no_orgs(out_root)
+            _manifest.check_no_orgs(out_root, orgs.unreadable)
         results = AccountPullResult()
         recorded = _org_record.load(out_root)
         _org_record.report_missing(results.orgs, orgs, recorded)

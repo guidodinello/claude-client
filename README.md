@@ -127,6 +127,10 @@ client = ClaudeClient()  # reads CLAUDE_SESSION_TOKEN from env
 # Projects — list() spans every chat-capable org by default, returning (org_id, project) pairs
 projects = client.projects.list()
 
+# Organizations whose capabilities claude.ai didn't send as a list: it's unknown whether they
+# have chat, so their projects aren't in the list above. Empty on a normal account.
+skipped = client.orgs.unreadable_ids()
+
 # Archived projects are included; tell them apart with is_archived() (or project["archived_at"],
 # an ISO timestamp, null/absent when active). project.md of an archived project carries an
 # `**Archived:** <archived_at>` line right under the title.
@@ -336,7 +340,8 @@ raises if a full page brings nothing new, for the same reason.) In `pull_all` th
 gets `ok=False` and the others go on; `project pull` and `projects.pull` raise.
 
 Any of these listings, and the ones of organizations, projects and memory files, also fails if it
-doesn't come as a list, or if the memory one says there are more. Nothing is deleted because of it:
+doesn't come as a list, or if the memory one says there are more. The one of organizations also
+fails if an entry isn't an object. Nothing is deleted because of it:
 only an empty list means that everything is gone from the web. A warning in the log says which
 listing or key was wrong, without quoting the answer.
 
@@ -353,6 +358,11 @@ It's reported, with or without `prune`, if it should have been there:
 | It has no chat, but it was pulled into this folder before | `organization <id>: listing gone (no chat)` |
 | It has no chat, and was never pulled here | Not reported: it's normal, like one only for the API |
 | It's no longer on the account | Not reported: `prune` deletes its projects and standalone chats, like anything gone from the web. `memory.pull` never looks at its folder, so its memory files stay until you delete them by hand |
+
+An organization whose `capabilities` can't be read isn't the same as one without chat.
+`client.orgs.unreadable_ids()` names them. `claude-client project list` prints the projects it
+could read, names each of those organizations on stderr and exits 1. If none of the others has
+chat, a command that needs an organization exits 1 and names them too.
 
 To know where each item came from, `pull_all` and `pull_standalone` keep a `.claude-pull-orgs.json`
 next to the manifest, with the ids that each organization listed. For an item that's gone from the

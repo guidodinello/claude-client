@@ -475,10 +475,22 @@ def test_deleting_its_memory_folder_is_the_way_to_forget_an_organization(server,
 # -------------------------------------------- a list of organizations that can't be read
 
 
+# After a healthy entry, so that a check of the first one only would miss them.
+NOT_OBJECTS = [
+    pytest.param([{"uuid": HOME, "capabilities": ["chat"]}, entry], id=f"an entry that is {name}")
+    for name, entry in (("text", "x"), ("null", None), ("a list", ["a"]))
+]
+
+
 @pytest.mark.parametrize(
     "answer",
-    [{}, None, "", [{"name": "no id", "capabilities": ["chat"]}]],
-    ids=["object", "null", "text", "an entry without an id"],
+    [
+        pytest.param({}, id="object"),
+        pytest.param(None, id="null"),
+        pytest.param("", id="text"),
+        pytest.param([{"name": "no id", "capabilities": ["chat"]}], id="an entry without an id"),
+        *NOT_OBJECTS,
+    ],
 )
 def test_organizations_that_cannot_be_read_stop_the_pull_and_delete_nothing(
     server, items, mirror, answer
@@ -500,6 +512,92 @@ def test_listing_projects_warns_about_an_unreadable_organization(server, caplog)
 
     assert [project["uuid"] for _, project in projects] == ["h1"]
     assert ODD in _warnings(caplog)
+
+
+ASKS_FOR_THE_ORGANIZATIONS = {
+    "orgs.list": lambda client: client.orgs.list(),
+    "chat_capable_ids": lambda client: client.orgs.chat_capable_ids(),
+    "unreadable_ids": lambda client: client.orgs.unreadable_ids(),
+    "org_id": lambda client: client.org_id,
+    "find_org": lambda client: client.projects.find_org("h1"),
+}
+
+
+@pytest.mark.parametrize("ask", ASKS_FOR_THE_ORGANIZATIONS.values(), ids=ASKS_FOR_THE_ORGANIZATIONS)
+@pytest.mark.parametrize("answer", NOT_OBJECTS)
+def test_an_entry_that_is_not_an_object_is_refused_like_any_unreadable_answer(server, ask, answer):
+    server.faults["/organizations"] = FakeResponse.of(answer)
+
+    with pytest.raises(ValueError, match="one isn't an object"):
+        ask(ClaudeClient("synthetic-token"))
+
+
+@pytest.mark.parametrize("capabilities", UNREADABLE.values(), ids=UNREADABLE)
+def test_unreadable_ids_names_the_organization_that_could_not_be_read(server, capabilities):
+    server.capabilities[ODD] = capabilities
+    client = ClaudeClient("synthetic-token")
+
+    assert client.orgs.chat_capable_ids() == [HOME]
+    assert client.orgs.unreadable_ids() == [ODD]
+    assert server.requested == ["https://claude.ai/api/organizations"]
+
+
+@pytest.mark.parametrize("capabilities", WITHOUT_CHAT.values(), ids=WITHOUT_CHAT)
+def test_an_organization_without_chat_is_not_unreadable(server, capabilities):
+    server.capabilities[ODD] = capabilities
+
+    assert ClaudeClient("synthetic-token").orgs.unreadable_ids() == []
+
+
+def test_org_id_names_the_organization_that_could_not_be_read(server):
+    server.orgs = [ODD]
+    server.capabilities[ODD] = ABSENT
+
+    with pytest.raises(ValueError, match=f"couldn't be read: {ODD}"):
+        _ = ClaudeClient("synthetic-token").org_id
+
+
+def test_org_id_says_as_before_that_an_account_has_no_chats(server):
+    server.capabilities = {HOME: ["api"], ODD: []}
+
+    with pytest.raises(ValueError, match="capabilities") as error:
+        _ = ClaudeClient("synthetic-token").org_id
+
+    assert str(error.value) == "No org found with 'chat' or 'claude_pro' capabilities."
+
+
+@pytest.mark.parametrize(
+    ("answer", "problem"),
+    [
+        pytest.param([{"uuid": ODD}], f"couldn't be read: {ODD}", id="unreadable"),
+        pytest.param(
+            [{"uuid": HOME, "capabilities": ["chat"]}, "x"],
+            "one isn't an object",
+            id="not an object",
+        ),
+    ],
+)
+def test_push_many_raises_rather_than_blame_each_file_for_the_organizations(
+    server, tmp_path, answer, problem
+):
+    server.faults["/organizations"] = FakeResponse.of(answer)
+    (tmp_path / "notes.md").write_text("words")
+
+    with pytest.raises(ValueError, match=problem):
+        ClaudeClient("synthetic-token").docs.push_many("h1", [tmp_path / "notes.md"])
+
+
+def test_over_a_backup_the_error_names_the_organization_that_could_not_be_read(
+    server, items, mirror
+):
+    server.capabilities = {HOME: ["api"], ODD: ABSENT}
+
+    with pytest.raises(NotFoundError) as error:
+        items.pull(mirror, prune=True)
+
+    # claude-web-backup looks for the first words.
+    assert "no organization with chats" in str(error.value)
+    assert f"couldn't read: {ODD}" in str(error.value)
 
 
 # ---------------------------------------------------------------------------------- CLI

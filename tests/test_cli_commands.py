@@ -10,7 +10,7 @@ from collections.abc import Callable
 import pytest
 
 from claude_client import cli
-from tests.fake_claude import ORG, FakeClaude
+from tests.fake_claude import ABSENT, ORG, FakeClaude
 
 PROJECT = "00000000-0000-4000-8000-00000000000a"
 DEST = "00000000-0000-4000-8000-00000000000b"
@@ -89,6 +89,40 @@ def test_project_list_says_when_there_are_none(server, run):
     server.projects.clear()
 
     assert run("project", "list") == ["No projects found."]
+
+
+def test_project_list_exits_1_and_names_the_organization_it_could_not_read(server, run, capsys):
+    server.orgs = [ORG, OTHER_ORG]
+    server.capabilities[OTHER_ORG] = ABSENT
+
+    with pytest.raises(SystemExit) as exit_info:
+        run("project", "list")
+
+    printed = capsys.readouterr()
+    assert exit_info.value.code == 1
+    assert printed.out.splitlines() == [f"{ORG}  {PROJECT}  Alpha"]
+    assert f"Could not read organization {OTHER_ORG}, so its projects aren't listed." in printed.err
+
+
+def test_project_list_does_not_say_there_are_none_if_it_could_not_read(server, run, capsys):
+    server.capabilities[ORG] = ABSENT
+
+    with pytest.raises(SystemExit) as exit_info:
+        run("project", "list")
+
+    printed = capsys.readouterr()
+    assert exit_info.value.code == 1
+    assert printed.out == ""
+    assert f"Could not read organization {ORG}" in printed.err
+
+
+def test_a_command_says_that_the_organization_could_not_be_read(server, run):
+    server.capabilities[ORG] = ABSENT
+
+    with pytest.raises(SystemExit, match=f"Error: .*couldn't be read: {ORG}"):
+        run("scheduled-task", "run", "trig_1")
+
+    assert not [url for url in server.requested if "scheduled_tasks" in url]
 
 
 def test_project_show_prints_the_metadata(server, run):

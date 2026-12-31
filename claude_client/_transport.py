@@ -14,7 +14,7 @@ from typing import Any
 from curl_cffi import requests
 from logger import get_logger
 
-from ._answers import must_be_list
+from ._answers import OrgsRefusedError, must_be_list, refuse
 from ._outcome import listed_id
 from .exceptions import AmbiguousOrgError, AuthError, CloudflareChallengeError, ForbiddenError
 from .models import OrgDict
@@ -272,7 +272,10 @@ class Transport:
 
     def list_organizations(self) -> list[OrgDict]:
         resp = self.get(f"{BASE_URL}/organizations")
-        return must_be_list(resp.json(), "the organizations")
+        orgs = must_be_list(resp.json(), "the organizations")
+        if not all(isinstance(org, dict) for org in orgs):
+            refuse("claude.ai sent the organizations, but one isn't an object", OrgsRefusedError)
+        return orgs
 
     @cached_property
     def account_orgs(self) -> AccountOrgs:
@@ -317,7 +320,13 @@ class Transport:
             return self._pinned_org_id
         org_ids = self.account_orgs.with_chat
         if len(org_ids) == 0:
-            raise ValueError("No org found with 'chat' or 'claude_pro' capabilities.")
+            problem = "No org found with 'chat' or 'claude_pro' capabilities"
+            if unreadable := self.account_orgs.unreadable:
+                refuse(
+                    f"{problem}, but these couldn't be read: {', '.join(unreadable)}",
+                    OrgsRefusedError,
+                )
+            raise ValueError(f"{problem}.")
         if len(org_ids) > 1:
             raise AmbiguousOrgError(
                 f"Account has {len(org_ids)} chat-capable orgs and no org is "
