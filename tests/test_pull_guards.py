@@ -11,7 +11,7 @@ import pytest
 from claude_client import ClaudeClient
 from claude_client._manifest import MANIFEST_NAME
 
-from .fake_claude import ORG, FakeClaude, status
+from .fake_claude import ORG, FakeClaude, image, status
 
 P = "p1"
 
@@ -212,3 +212,59 @@ def test_a_project_folder_on_a_failing_disk_stops_the_pull(server, client, tmp_p
             client.projects.pull_all(tmp_path, prune=True)
 
     assert _tracked(tmp_path) == ["p1", "p2"]
+
+
+def _gone_chat(server, client, tmp_path) -> Path:
+    """The images folder of a chat pulled once and then deleted on the web."""
+    server.add_chat("c1", "gone", project=P, files=[image("img-1")])
+    client.conversations.pull(P, tmp_path)
+    del server.conversations["c1"]
+    server.add_chat("c2", "new", project=P)
+    return tmp_path / "attachments" / "c1"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes from any folder")
+@pytest.mark.parametrize("mode", [0o500, 0o000])
+def test_a_chat_whose_images_cant_be_removed_is_kept_reported_and_tried_again(
+    server, client, tmp_path, mode
+):
+    images = _gone_chat(server, client, tmp_path)
+
+    images.chmod(mode)
+    try:
+        result = client.conversations.pull(P, tmp_path, prune=True)
+    finally:
+        images.chmod(0o700)
+
+    assert _not_saved(result) == [
+        ("conversation", "c1", "gone-c1.md", "local file (EACCES, images not removed)")
+    ]
+    assert (tmp_path / "gone-c1.md").exists()
+    assert (images / "img-1-shot.webp").exists()
+    assert _tracked(tmp_path) == ["c1", "c2"]  # the run's manifest was saved
+
+    result = client.conversations.pull(P, tmp_path, prune=True)
+
+    assert result.not_saved == []
+    assert result["gone-c1.md"] == "deleted"
+    assert not (tmp_path / "gone-c1.md").exists()
+    assert not images.exists()
+    assert _tracked(tmp_path) == ["c2"]
+
+
+def test_a_chats_images_on_a_failing_disk_stop_the_pull(server, client, tmp_path, monkeypatch):
+    _gone_chat(server, client, tmp_path)
+    real = os.unlink
+
+    def unlink(path, *, dir_fd=None):
+        if dir_fd is not None and path == "img-1-shot.webp":  # how `rmtree` deletes
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        real(path, dir_fd=dir_fd)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "unlink", unlink)
+        with pytest.raises(OSError, match=os.strerror(errno.EIO)):
+            client.conversations.pull(P, tmp_path, prune=True)
+
+    assert (tmp_path / "gone-c1.md").exists()
+    assert "c1" in _tracked(tmp_path)

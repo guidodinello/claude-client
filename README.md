@@ -339,6 +339,10 @@ local file (EACCES, folder not removed)`, in a result of its own with `deleted_o
 folder isn't in `deleted`, and every later prune tries again. A link to another folder in its place
 is never followed or deleted, so it's reported until you delete it.
 
+The same goes for a chat that's gone from the web and whose folder of images can't be removed: its
+`.md` and its manifest entry stay, it's `not_saved` with `local file (EACCES, images not removed)`,
+and every later prune tries again.
+
 A project can also fail as a whole: if its details, or its docs or conversations listing fails,
 what comes after that in the project isn't pulled. A conversations listing that says there are more
 but doesn't send them counts as failed, so nothing is pruned by mistake. (The standalone listing
