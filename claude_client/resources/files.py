@@ -23,6 +23,7 @@ from .._outcome import (
     Unrendered,
     UnrenderedPart,
     is_refused_for_good,
+    item_failure,
     listed_id,
     log_frames,
 )
@@ -315,7 +316,13 @@ class FilesResource:
         `missing` has the names of the listed files without a copy. A file uploaded again
         gets a new uuid, so until its new copy is saved the old one is the last good one.
         """
-        for uuid, filename in _manifest.prune_targets(previous, entries, directory=out):
+
+        def held(uuid: str, filename: str, exc: OSError) -> None:
+            report.fail(item_failure(ItemKind.FILE, uuid, filename, exc))
+
+        for uuid, filename in _manifest.prune_targets(
+            previous, entries, directory=out, on_held=held
+        ):
             if _upload_name(uuid, filename) in missing:
                 continue
             (out / filename).unlink(missing_ok=True)

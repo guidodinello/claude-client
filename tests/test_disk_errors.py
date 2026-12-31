@@ -95,26 +95,28 @@ def test_a_chat_on_disk_that_cant_be_looked_at_stops_the_pull_before_fetching_it
     assert server.chat_requests() == ["c1"]
 
 
-def test_prune_keeps_a_chat_whose_images_cant_be_looked_at(server, client, tmp_path):
+def test_prune_reports_a_chat_whose_images_cant_be_looked_at(server, client, tmp_path):
     server.add_chat("c1", "gone", project=P)
     client.conversations.pull(P, tmp_path)
     _make_unreachable(tmp_path / "attachments" / "c1")
     del server.conversations["c1"]
 
-    with _raises_name_too_long():
-        client.conversations.pull(P, tmp_path, prune=True)
+    result = client.conversations.pull(P, tmp_path, prune=True)
 
+    assert [item.id for item in result.not_saved] == ["c1"]
     assert _tracked(tmp_path) == ["c1"]
+    assert (tmp_path / "gone-c1.md").exists()
 
 
-def test_prune_keeps_a_project_whose_folder_cant_be_looked_at(server, client, tmp_path):
+def test_prune_reports_a_project_whose_folder_cant_be_looked_at(server, client, tmp_path):
     client.projects.pull_all(tmp_path)
     _make_unreachable(tmp_path / "gone")
     del server.projects[P]
 
-    with _raises_name_too_long():
-        client.projects.pull_all(tmp_path, prune=True)
+    result = client.projects.pull_all(tmp_path, prune=True)
 
+    assert [item.id for item in result.not_saved] == [P]
+    assert result.deleted == []
     assert _tracked(tmp_path) == [P]
 
 

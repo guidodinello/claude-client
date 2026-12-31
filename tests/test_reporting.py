@@ -1237,6 +1237,25 @@ def test_cli_lists_both_projects_that_share_a_name(server, tmp_path, monkeypatch
     assert "p1" in captured.err
 
 
+def test_cli_names_a_folder_it_couldnt_remove_without_counting_it_as_a_project(
+    server, tmp_path, monkeypatch, capsys
+):
+    server.add_project("p1", "Gone")
+    server.add_project("p2", "Stays")
+    assert _run_cli(monkeypatch, "account", "pull", str(tmp_path)) == 0
+    del server.projects["p1"]
+    (tmp_path / "gone").rename(tmp_path / "moved")
+    (tmp_path / "gone").symlink_to(tmp_path / "moved")  # a link isn't removed
+    capsys.readouterr()
+
+    assert _run_cli(monkeypatch, "account", "pull", str(tmp_path), "--prune") == 1
+
+    captured = capsys.readouterr()
+    assert "[ok] gone" not in captured.out
+    assert "Pulled 1/1 project(s)" in captured.out
+    assert "project gone [p1]: local file (OSError, folder not removed)" in captured.err
+
+
 def test_cli_prints_a_name_that_is_not_valid_text(server, tmp_path, monkeypatch, capsys):
     server.add_project(P)
     server.add_doc(P, "d1", f"half {HALF_EMOJI}", content="a")

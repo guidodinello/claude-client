@@ -1,6 +1,8 @@
 import builtins
 import shutil
+import unicodedata
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from logger import get_logger
@@ -9,7 +11,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have
-from .._files import save_text, stat_if_there
+from .._files import is_there, save_text
 from .._outcome import (
     FailureCause,
     ItemKind,
@@ -19,6 +21,7 @@ from .._outcome import (
     item_failure,
     listed_id,
     printable,
+    stops_run,
 )
 from .._transport import BASE_URL, Transport
 from ..exceptions import NotFoundError
@@ -77,8 +80,18 @@ def project_name(project: ProjectDict, uuid: str) -> str:
     return name if isinstance(name, str) else uuid
 
 
+def _folded(name: str) -> str:
+    """
+    What two names share if a disk may take them for one, as macOS's does with "Straße" and
+    "strasse": their case folded, whichever way their letters are composed.
+    """
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
 def _resolve_project_slugs(
-    projects: list[tuple[str, ProjectDict]], previous: dict[str, _manifest.ManifestEntry]
+    projects: list[tuple[str, ProjectDict]],
+    previous: dict[str, _manifest.ManifestEntry],
+    out_root: Path,
 ) -> dict[str, str]:
     """
     Disambiguate slugify(name) collisions across every chat-capable org's projects.
@@ -92,29 +105,73 @@ def _resolve_project_slugs(
     disappeared, the survivor's slug would drop its disambiguating suffix and
     rename-then-prune its own directory for no reason other than a sibling being gone from
     this run's listing. If an older client gave one directory to several of this run's
-    projects, the first in the manifest keeps it.
+    projects, under one name or two (see `_folded`), the first in the manifest keeps it.
 
     The others get the shortest name that no one else has or would get too: the bare slug,
     then with the start of the uuid, then with all of it. Uuids start with the time, so two
-    projects made together have the same start.
+    projects made together have the same start. No new name is one that a disk may take
+    for another's, also on a disk that wouldn't: the mirror may be copied to one that does.
     """
     names = {(uuid := listed_id(project)): project_name(project, uuid) for _, project in projects}
     resolved: dict[str, str] = {}
+    kept: list[tuple[str, tuple[int, int] | None]] = []  # each kept name and its folder
     for uuid, entry in previous.items():
-        if uuid in names and entry.filename not in resolved.values():
-            resolved[uuid] = entry.filename
-    taken = {entry.filename for entry in previous.values()}
+        if uuid not in names:
+            continue
+        name, here = entry.filename, _manifest.identity(out_root / entry.filename)
+        # What's on disk decides, so two folders that a disk keeps apart are never renamed.
+        # Only one whose own folder is missing is judged by its name: nothing of it moves.
+        if not any(
+            _folded(name) == _folded(other) if here is None else here == there
+            for other, there in kept
+        ):
+            resolved[uuid] = name
+            kept.append((name, here))
+    taken = {_folded(entry.filename) for entry in previous.values()}
 
     pending = {uuid: slugify(name) for uuid, name in names.items() if uuid not in resolved}
     for with_uuid in ("{slug}", "{slug}-{uuid:.8}"):
         wanted = {uuid: with_uuid.format(slug=slug, uuid=uuid) for uuid, slug in pending.items()}
-        counts = Counter(wanted.values())
+        counts = Counter(map(_folded, wanted.values()))
         for uuid, name in wanted.items():
-            if counts[name] == 1 and name not in taken:
+            if counts[_folded(name)] == 1 and _folded(name) not in taken:
                 resolved[uuid] = name
                 del pending[uuid]
-        taken.update(resolved.values())
+        taken.update(map(_folded, resolved.values()))
     return resolved | {uuid: f"{slug}-{uuid}" for uuid, slug in pending.items()}
+
+
+def _remove_folder(folder: Path) -> OSError | None:
+    """
+    Delete `folder`, going on past what can't be deleted. Returns the first error if
+    something may be left, None if nothing is. Raises one that stops the run.
+    """
+    errors: list[OSError] = []
+
+    def note(_function: object, _path: str, exc: BaseException) -> None:
+        if isinstance(exc, FileNotFoundError):  # already gone
+            return
+        if not isinstance(exc, OSError) or stops_run(exc):
+            raise exc
+        errors.append(exc)
+
+    shutil.rmtree(folder, onexc=note)
+    return errors[0] if errors else None
+
+
+def _not_removed(uuid: str, folder: Path, error: OSError) -> ProjectPullResult:
+    """The result that reports the folder of a project gone from the web as still there."""
+    failure = item_failure(ItemKind.PROJECT, uuid, folder.name, error)
+    report = PullReport()
+    report.fail(replace(failure, detail=f"{failure.detail}, folder not removed"))
+    return ProjectPullResult(
+        ok=True,  # there's nothing to pull again
+        uuid=uuid,
+        name=folder.name,
+        path=folder,
+        project=report,
+        deleted_on_web=True,
+    )
 
 
 class ProjectsResource:
@@ -426,9 +483,13 @@ class ProjectsResource:
         the web (via `pull`) and to remove local project directories for projects deleted
         on the web. A project directory is only removed once its uuid is confirmed
         absent from the remote project list; a project whose own pull fails is never
-        pruned, even with prune=True. Two projects that would slugify to the same
-        directory name (e.g. same name in different orgs) are disambiguated with a
-        uuid suffix so neither's pull overwrites the other's mirror.
+        pruned, even with prune=True. One that can't be removed whole stays in the
+        manifest, for the next prune to try again, and has a result of its own in
+        `projects`, not in the map (see `ProjectPullResult.deleted_on_web`).
+
+        Two projects that would slugify to the same directory name (e.g. same name in
+        different orgs) are disambiguated with a uuid suffix so neither's pull overwrites
+        the other's mirror.
 
         An org whose capabilities can't be read, or that was pulled here before and has no chat
         now, isn't pulled. It's in the result's `orgs` and `not_saved`, and nothing of it is
@@ -449,7 +510,7 @@ class ProjectsResource:
         projects = self.list()
         out_root.mkdir(parents=True, exist_ok=True)
         previous = _manifest.load(out_root)
-        slugs = _resolve_project_slugs(projects, previous)
+        slugs = _resolve_project_slugs(projects, previous, out_root)
         listed: dict[str, set[str]] = {org_id: set() for org_id in orgs.with_chat}
         for org_id, project in projects:
             listed[org_id].add(project["uuid"])
@@ -508,12 +569,26 @@ class ProjectsResource:
             entries |= _org_record.entries_to_keep(out_root, previous, listed, recorded, orgs)
         to_save = {**previous, **entries}
         if prune:
-            for uuid, slug in _manifest.prune_targets(previous, entries):
-                shutil.rmtree(out_root / slug, ignore_errors=True)
+            # An error that stops the run must not cost the record of what it has pulled.
+            _manifest.save(out_root, to_save)
+
+            def held(uuid: str, slug: str, exc: OSError) -> None:
+                results.projects.append(_not_removed(uuid, out_root / slug, exc))
+
+            for uuid, slug in _manifest.prune_targets(
+                previous, entries, directory=out_root, on_held=held
+            ):
+                folder = out_root / slug
+                error = _remove_folder(folder)
+                # Asked even without an error: rmtree says nothing about a link to nothing.
+                if is_there(folder):
+                    # Its entry stays in the manifest, so the next prune tries again.
+                    error = error or OSError("still there")
+                    results.projects.append(_not_removed(uuid, folder, error))
+                    continue
                 if uuid not in entries:
                     to_save.pop(uuid, None)
-                if stat_if_there(out_root / slug) is None:
-                    results.deleted.append(slug)
+                results.deleted.append(slug)
 
         _manifest.save(out_root, to_save)
         return results

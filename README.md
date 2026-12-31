@@ -206,6 +206,8 @@ failed = {name: result.error for name, result in results.items() if not result}
 # Projects can share a name, and a dict only shows the last one: .projects has them all.
 # .deleted lists the project directories removed by prune=True.
 for project in results.projects:
+    if project.deleted_on_web:  # not pulled: a prune couldn't remove its folder
+        continue
     print(project.uuid, project.name, project.ok)
     print(project.docs, project.conversations, project.files)  # {name: status} each
     print(project.project)  # the same for its project.md, and for its pull if that failed
@@ -293,13 +295,14 @@ word here:
 |---|---|
 | `created`, `updated`, `unchanged` | Saved: the local file matches the web |
 | `deleted` | Removed locally by `prune=True`, because it's gone on the web |
-| `not_saved` | A doc, conversation, project file or `project.md` that failed, a project's files listing (`files/`) that failed, or a memory org whose listing is gone (404) though it had entries before, or [an organization that was skipped](#an-organization-that-looks-different) |
+| `not_saved` | A doc, conversation, project file or `project.md` that failed, a deleted project's folder or a deleted chat's images that a prune couldn't remove, a project's files listing (`files/`) that failed, or a memory org whose listing is gone (404) though it had entries before, or [an organization that was skipped](#an-organization-that-looks-different) |
 | `content_missing` | A doc the server listed without its content |
 | `failed` | An image or a memory file that failed |
 | `rejected` | A memory file with an unsafe path |
 
 An item that wasn't saved keeps its previous local copy, which is never pruned, and is tried
-again on the next run. The exception is a failed `--force` pull of a project's uploaded file that is
+again on the next run. What a prune couldn't remove is another matter: part of it may be gone, and
+the next run with `prune` tries again. The other exception is a failed `--force` pull of a project's uploaded file that is
 already on disk: the next plain run reports it `unchanged` without fetching it, so repeat the
 `--force`. Reasons only hold codes and error names, never a
 token or any content.
@@ -340,7 +343,24 @@ nothing. Over a folder that already has a backup that's suspicious, so they rais
 names the organizations that should have been there (see below).
 
 A manifest entry whose file name points outside its folder, also through a link, is ignored, and a
-copy of the manifest is kept as `.claude-pull-manifest.json.corrupt`.
+copy of the manifest is kept as `.claude-pull-manifest.json.corrupt`. If the manifest of `pull_all`
+is missing or was set aside as corrupt, projects in two folders that only differ as `straße` and
+`strasse` do are pulled into new ones, and the old folders are left for you to delete.
+
+With `prune=True`, `pull_all` deletes the folder of a project that's gone from the web. If something
+in it can't be deleted, the rest is, and it's one `not_saved` item, `project <folder> [<uuid>]:
+local file (EACCES, folder not removed)`, in a result of its own with `deleted_on_web=True`. The
+folder isn't in `deleted`, and every later prune tries again. A link in its place is never followed
+or deleted, whatever it points to, so it's reported until you delete it. The exception is a link to
+a live project's folder: that's one folder with two names, so it's left alone and not reported.
+
+The same goes for a chat that's gone from the web and whose folder of images can't be removed: its
+`.md` and its manifest entry stay, it's `not_saved` with `local file (EACCES, images not removed)`,
+and every later prune tries again. A link in place of that folder is reported the same way.
+
+With `prune`, a name that can't be looked at can't be compared with the others, so nothing that might
+be the same file or folder is deleted: each one held back is reported as not saved and keeps its
+entry, and the rest of the pull goes on.
 
 A project can also fail as a whole: if its details, or its docs or conversations listing fails,
 what comes after that in the project isn't pulled. A conversations listing that says there are more
@@ -388,13 +408,16 @@ when pruning, until you delete them by hand.
 ### Names on disk
 
 A conversation is saved as `<title>-<first 8 characters of its uuid>.md`, and `pull_all` saves a
-project in a folder named after it, with those 8 characters if another project has that name. Uuids
+project in a folder named after it, with those 8 characters if another project has that name. Names
+that some disks take for one count as the same name, like `Straße` and `Strasse` on macOS. Uuids
 start with the time, so two items created within about a minute can share them. Then the full uuid
 is used. An item that already has a short name keeps it.
 
 An older version may have saved several chats in one file. Each is fetched again, into a file with
 its full uuid. The shared file isn't rewritten: `--prune` deletes it if they were all saved, and one
-that failed keeps it. Of several projects in one folder, the first keeps the folder.
+that failed keeps it. Of several projects in one folder, also under two such names, the first keeps
+the folder and the others are pulled into new ones. A prune never deletes a file or folder that is
+another name of one it keeps.
 
 ### What a conversation's Markdown holds
 

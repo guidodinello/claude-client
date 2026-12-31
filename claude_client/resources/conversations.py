@@ -10,6 +10,7 @@ from rich.progress import Progress
 from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have, refuse
 from .._files import (
+    is_there,
     media_type,
     names_in,
     save_download,
@@ -447,7 +448,9 @@ class ConversationsResource:
         Shared by `pull` and `pull_standalone`. A prune target whose uuid is still in
         `entries` is a rename: only its old .md goes, its images (keyed by uuid, not
         filename) and new manifest entry stay. A uuid absent from `entries` is gone on
-        the web, so its whole attachments directory goes with it. Only called after a
+        the web, so its whole attachments directory goes with it, and first: if that can't
+        be removed, the chat is reported and keeps its .md and its entry, for the next
+        prune to try again. Only called after a
         successful listing — a failed one raises before reaching here, so nothing is
         pruned on a failed pull.
 
@@ -466,21 +469,36 @@ class ConversationsResource:
                 if (uuid := conv["uuid"]) not in entries
                 or entries[uuid].filename != conversation_filename(conv, full_uuid=True)
             }
-            for uuid, filename in _manifest.prune_targets(previous, entries, listed):
-                (out / filename).unlink(missing_ok=True)
-                report[filename] = PullStatus.DELETED
-                if uuid in entries:
-                    continue
-                to_save.pop(uuid, None)
-                attachments_dir = out / ATTACHMENTS_DIR / uuid
-                is_ours = (
-                    # The id on its own too: an empty one would be the whole folder.
-                    _manifest.stays_inside(out / ATTACHMENTS_DIR, uuid)
-                    and _manifest.stays_inside(out, f"{ATTACHMENTS_DIR}/{uuid}")
-                )
-                if is_ours and stat_if_there(attachments_dir) is not None:
-                    shutil.rmtree(attachments_dir)
-                    report[f"{ATTACHMENTS_DIR}/{uuid}"] = PullStatus.DELETED
+
+            def held(uuid: str, filename: str, exc: OSError) -> None:
+                report.fail(item_failure(ItemKind.CONVERSATION, uuid, filename, exc))
+                to_save[uuid] = previous[uuid]  # under its old name, for a later prune
+
+            targets = _manifest.prune_targets(
+                previous, entries, listed, directory=out, on_held=held
+            )
+            for uuid, filename in targets:
+                if uuid not in entries:
+                    attachments_dir = out / ATTACHMENTS_DIR / uuid
+                    is_ours = (
+                        # The id on its own too: an empty one would be the whole folder.
+                        _manifest.stays_inside(out / ATTACHMENTS_DIR, uuid)
+                        and _manifest.stays_inside(out, f"{ATTACHMENTS_DIR}/{uuid}")
+                    )
+                    if is_ours and is_there(attachments_dir):
+                        try:
+                            shutil.rmtree(attachments_dir)
+                        except OSError as exc:
+                            failure = item_failure(ItemKind.CONVERSATION, uuid, filename, exc)
+                            detail = f"{failure.detail}, images not removed"
+                            report.fail(replace(failure, detail=detail))
+                            continue
+                        report[f"{ATTACHMENTS_DIR}/{uuid}"] = PullStatus.DELETED
+                    to_save.pop(uuid, None)
+                # An older client saved some chats in one file: one that's kept keeps it.
+                if all(entry.filename != filename for entry in to_save.values()):
+                    (out / filename).unlink(missing_ok=True)
+                    report[filename] = PullStatus.DELETED
         for item in report.not_saved:
             if item.kind is not ItemKind.CONVERSATION or item.id not in to_save:
                 continue

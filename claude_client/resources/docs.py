@@ -11,7 +11,15 @@ from rich.progress import Progress
 from .. import _manifest
 from .._answers import OrgsRefusedError, RefusedAnswerError, must_be_list
 from .._files import save_text, stat_if_there
-from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, PullStatus, listed_id
+from .._outcome import (
+    FailureCause,
+    ItemKind,
+    NotSaved,
+    PullReport,
+    PullStatus,
+    item_failure,
+    listed_id,
+)
 from .._transport import BASE_URL, Transport
 from ..exceptions import UploadError
 from ..models import DocDict
@@ -225,8 +233,13 @@ class DocsResource:
 
         to_save = {**previous, **entries}
         if prune:
+
+            def held(uuid: str, filename: str, exc: OSError) -> None:
+                report.fail(item_failure(ItemKind.DOC, uuid, filename, exc))
+                to_save[uuid] = previous[uuid]  # under its old name, for a later prune
+
             for uuid, filename in _manifest.prune_targets(
-                previous, entries, filenames, directory=out
+                previous, entries, filenames, directory=out, on_held=held
             ):
                 (out / filename).unlink(missing_ok=True)
                 report[filename] = PullStatus.DELETED
