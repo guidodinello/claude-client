@@ -27,7 +27,7 @@ Python client for the Claude.ai web API — manage projects, sync files, and exp
 uv pip install -e .
 ```
 
-Requires Python 3.13+ and [`curl_cffi`](https://github.com/yifeikong/curl_cffi) (installed automatically).
+Requires Python 3.14+ and [`curl_cffi`](https://github.com/yifeikong/curl_cffi) (installed automatically).
 
 ## Authentication
 

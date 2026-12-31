@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from dataclasses import replace
 from http import HTTPStatus
 from pathlib import Path
@@ -10,7 +8,7 @@ from rich.progress import Progress
 
 from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have, refuse
-from .._files import save_text
+from .._files import save_text, stat_if_there
 from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, PullStatus, listed_id
 from .._transport import BASE_URL, Transport
 from ..models import MelangeEntryDict, MelangeFileDict, MemoryDict
@@ -231,7 +229,7 @@ class MemoryResource:
                     and prev.filename == relpath
                     and version
                     and prev.updated_at == version
-                    and local.exists()
+                    and stat_if_there(local) is not None
                 ):
                     report[key] = PullStatus.UNCHANGED
                     continue

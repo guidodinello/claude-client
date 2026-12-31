@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import builtins
 import shutil
 from collections import Counter, defaultdict
@@ -11,7 +9,7 @@ from rich.progress import Progress
 
 from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have, refuse
-from .._files import media_type, save_download, save_text, suffix_for
+from .._files import media_type, save_download, save_text, stat_if_there, suffix_for
 from .._outcome import (
     ItemKind,
     NotSaved,
@@ -178,7 +176,8 @@ class ConversationsResource:
         must_have(pagination, "has_more", what)
         return Page(data=must_be_list(must_have(raw, "data", what), what), pagination=pagination)
 
-    def list(self, project_id: str) -> list[ConversationDict]:
+    # `builtins.`: in this class's signatures a plain `list` is this method.
+    def list(self, project_id: str) -> builtins.list[ConversationDict]:
         """
         Fetch every conversation in a project, handling pagination internally.
 
@@ -290,7 +289,7 @@ class ConversationsResource:
 
     def _pull_conversations(
         self,
-        conv_metas: list[ConversationDict],
+        conv_metas: builtins.list[ConversationDict],
         out: Path,
         previous: dict[str, _manifest.ManifestEntry],
         names: _Filenames,
@@ -355,10 +354,10 @@ class ConversationsResource:
                 and prior is not None
                 and prior.updated_at
                 and prior.updated_at == conv_meta.get("updated_at")
-                and (out / prior.filename).exists()
+                and stat_if_there(out / prior.filename) is not None
                 and uuid not in names.sharing
                 and (prior.render_version or 0) >= RENDER_VERSION
-                and all((out / relpath).exists() for relpath in prior.attachments or ())
+                and all(stat_if_there(out / path) is not None for path in prior.attachments or ())
             ):
                 report[prior.filename] = PullStatus.UNCHANGED
                 continue
@@ -423,7 +422,7 @@ class ConversationsResource:
     def _save_manifest(
         out: Path,
         report: PullReport,
-        conv_metas: list[ConversationDict],
+        conv_metas: builtins.list[ConversationDict],
         entries: dict[str, _manifest.ManifestEntry],
         previous: dict[str, _manifest.ManifestEntry],
         names: _Filenames,
@@ -468,7 +467,7 @@ class ConversationsResource:
                     _manifest.stays_inside(out / ATTACHMENTS_DIR, uuid)
                     and _manifest.stays_inside(out, f"{ATTACHMENTS_DIR}/{uuid}")
                 )
-                if is_ours and attachments_dir.exists():
+                if is_ours and stat_if_there(attachments_dir) is not None:
                     shutil.rmtree(attachments_dir)
                     report[f"{ATTACHMENTS_DIR}/{uuid}"] = PullStatus.DELETED
         for item in report.not_saved:
@@ -565,7 +564,6 @@ class ConversationsResource:
             )
         return report
 
-    # `builtins.`: after `def list` above, mypy reads a plain `list` as that method.
     def list_standalone(self) -> builtins.list[ConversationDict]:
         """
         Every conversation in this org NOT in a project.

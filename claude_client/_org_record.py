@@ -8,8 +8,6 @@ It's a file of its own because an older client reads a manifest with a new field
 Without the file, or with a damaged one, nothing is known about where the items came from.
 """
 
-from __future__ import annotations
-
 import json
 from collections.abc import Container, Mapping, Set
 from pathlib import Path

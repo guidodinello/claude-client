@@ -55,11 +55,11 @@ class ClaudeClient:
     def update_token(self, session_token: str) -> None:
         self._transport.update_token(session_token)
 
-    def scoped(self, org_id: str) -> "ClaudeClient":
+    def scoped(self, org_id: str) -> ClaudeClient:
         """A client sharing this account's token but pinned to a specific org."""
         return ClaudeClient(self._transport.session_token, org_id=org_id)
 
-    def for_project(self, project_id: str) -> "ClaudeClient":
+    def for_project(self, project_id: str) -> ClaudeClient:
         """
         A client pinned to the org that owns project_id.
 

@@ -4,8 +4,6 @@ Every pull fills a `PullReport`. `stops_run` is the only place that decides whet
 error costs one item or the whole run; nothing else catches errors by type for that.
 """
 
-from __future__ import annotations
-
 import errno
 import traceback
 from collections.abc import Iterator, Mapping

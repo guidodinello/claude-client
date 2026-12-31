@@ -5,8 +5,6 @@ delete it, while the run reports success. Anything else in an answer is left unc
 or odd field never fails a pull.
 """
 
-from __future__ import annotations
-
 from typing import Any, NoReturn
 
 from logger import get_logger

@@ -1,6 +1,8 @@
 """Writing what was pulled to disk."""
 
+import errno
 import mimetypes
+import os
 from contextlib import suppress
 from pathlib import Path
 from stat import S_IMODE
@@ -15,6 +17,26 @@ _TEMP_NAME = ".claude-pull.part"
 _OWNER_READ_WRITE = 0o600
 _NEW_FILE_MODE = 0o666  # less the umask, like any new file
 
+# The errors that mean there's nothing at a path. Any other means it couldn't be looked at.
+_NOTHING_THERE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP})
+
+
+def stat_if_there(path: Path) -> os.stat_result | None:
+    """
+    `path.stat()`, or None if there's nothing there. Raises if it couldn't be looked at.
+
+    Since Python 3.14, `Path.exists`, `is_file` and `is_dir` answer False for any error.
+    Where a wrong "no" would overwrite, forget or skip something, use this instead.
+    """
+    try:
+        return path.stat()
+    except OSError as exc:
+        if exc.errno in _NOTHING_THERE:
+            return None
+        raise
+    except ValueError:  # a NUL byte: no file can have that name
+        return None
+
 
 def _write(dest: Path, data: bytes) -> None:
     """
@@ -24,7 +46,8 @@ def _write(dest: Path, data: bytes) -> None:
     A file that is replaced keeps its permissions, plus the owner's to read and write it.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
-    mode = S_IMODE(dest.stat().st_mode) | _OWNER_READ_WRITE if dest.exists() else None
+    old = stat_if_there(dest)
+    mode = None if old is None else S_IMODE(old.st_mode) | _OWNER_READ_WRITE
     tmp = dest.with_name(_TEMP_NAME)
     tmp.unlink(missing_ok=True)
     try:
@@ -59,7 +82,7 @@ def save_text(dest: Path, content: str, *, force: bool = False) -> PullStatus:
     it came. Compares bytes, so a local file that isn't valid UTF-8 is replaced instead of raising.
     """
     data = printable(content).encode("utf-8")
-    existed = dest.exists()
+    existed = stat_if_there(dest) is not None
     if existed and not force and _already_has(dest, data):
         return PullStatus.UNCHANGED
     _write(dest, data)

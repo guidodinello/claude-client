@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import builtins
 
 from .._transport import Transport
@@ -12,10 +10,10 @@ class OrgsResource:
     def __init__(self, transport: Transport) -> None:
         self._t = transport
 
-    def list(self) -> list[OrgDict]:
+    # `builtins.`: in this class's signatures a plain `list` is this method.
+    def list(self) -> builtins.list[OrgDict]:
         return self._t.list_organizations()
 
-    # `builtins.`: after `def list` above, mypy reads a plain `list` as that method.
     def chat_capable_ids(self) -> builtins.list[str]:
         """Every org uuid with 'chat' or 'claude_pro' capabilities."""
         return self._t.chat_capable_org_ids()

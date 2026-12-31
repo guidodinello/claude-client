@@ -1,5 +1,4 @@
-from __future__ import annotations
-
+import builtins
 import re
 from collections.abc import Sequence
 from http import HTTPStatus
@@ -11,7 +10,7 @@ from rich.progress import Progress
 
 from .. import _manifest
 from .._answers import OrgsRefusedError, RefusedAnswerError, must_be_list
-from .._files import save_text
+from .._files import save_text, stat_if_there
 from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, PullStatus, listed_id
 from .._transport import BASE_URL, Transport
 from ..exceptions import UploadError
@@ -63,7 +62,8 @@ class DocsResource:
     def __init__(self, transport: Transport) -> None:
         self._t = transport
 
-    def list(self, project_id: str) -> list[DocDict]:
+    # `builtins.`: in this class's signatures a plain `list` is this method.
+    def list(self, project_id: str) -> builtins.list[DocDict]:
         """List a project's docs. Scoped to the transport's org — see class docstring."""
         resp = self._t.get(f"{BASE_URL}/organizations/{self._t.org_id}/projects/{project_id}/docs")
         return must_be_list(resp.json(), "the project's docs")
@@ -143,7 +143,7 @@ class DocsResource:
         other bytes out would replace a good doc with damaged text.
         """
         path = Path(file_path)
-        if not path.exists():
+        if stat_if_there(path) is None:
             raise FileNotFoundError(f"File not found: {file_path}")
         try:
             content = path.read_bytes().decode("utf-8")

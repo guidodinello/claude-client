@@ -1,5 +1,4 @@
-from __future__ import annotations
-
+import builtins
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -10,7 +9,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have
-from .._files import save_text
+from .._files import save_text, stat_if_there
 from .._outcome import (
     FailureCause,
     ItemKind,
@@ -148,7 +147,8 @@ class ProjectsResource:
 
     # --------------------------------------------------------------- lookup
 
-    def list(self, *, org_id: str | None = None) -> list[tuple[str, ProjectDict]]:
+    # `builtins.`: in this class's signatures a plain `list` is this method.
+    def list(self, *, org_id: str | None = None) -> builtins.list[tuple[str, ProjectDict]]:
         """
         List projects as (org_id, project) pairs.
 
@@ -512,7 +512,7 @@ class ProjectsResource:
                 shutil.rmtree(out_root / slug, ignore_errors=True)
                 if uuid not in entries:
                     to_save.pop(uuid, None)
-                if not (out_root / slug).exists():
+                if stat_if_there(out_root / slug) is None:
                     results.deleted.append(slug)
 
         _manifest.save(out_root, to_save)
