@@ -272,7 +272,7 @@ class Transport:
 
     def list_organizations(self) -> list[OrgDict]:
         resp = self.get(f"{BASE_URL}/organizations")
-        orgs = must_be_list(resp.json(), "the organizations")
+        orgs = must_be_list(resp.json(), "the organizations", OrgsRefusedError)
         if not all(isinstance(org, dict) for org in orgs):
             refuse("claude.ai sent the organizations, but one isn't an object", OrgsRefusedError)
         return orgs

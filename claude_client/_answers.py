@@ -24,7 +24,7 @@ class RefusedAnswerError(ValueError):
 
 class OrgsRefusedError(RefusedAnswerError):
     """
-    An entry of the organizations isn't an object, or none with chat could be read. Both are
+    The organizations aren't a list of objects, or none with chat could be read. These are
     failures of the whole account, so `push_many` raises them instead of counting them against
     a file.
     """
@@ -41,10 +41,12 @@ def refuse(problem: str, error: type[RefusedAnswerError] = RefusedAnswerError) -
     raise error(problem)
 
 
-def must_be_list(value: object, what: str) -> list[Any]:
-    """`value`, or a ValueError if it isn't a list. `what` is what claude.ai was asked for."""
+def must_be_list(
+    value: object, what: str, error: type[RefusedAnswerError] = RefusedAnswerError
+) -> list[Any]:
+    """`value`, or an `error` if it isn't a list. `what` is what claude.ai was asked for."""
     if not isinstance(value, list):
-        refuse(f"claude.ai sent {what}, but not as a list")
+        refuse(f"claude.ai sent {what}, but not as a list", error)
     return value
 
 

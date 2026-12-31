@@ -362,7 +362,8 @@ It's reported, with or without `prune`, if it should have been there:
 An organization whose `capabilities` can't be read isn't the same as one without chat.
 `client.orgs.unreadable_ids()` names them. `claude-client project list` prints the projects it
 could read, names each of those organizations on stderr and exits 1. If none of the others has
-chat, a command that needs an organization exits 1 and names them too.
+chat, a command that needs an organization exits 1 and names them too, except `project migrate`,
+which looks for its projects in every organization.
 
 To know where each item came from, `pull_all` and `pull_standalone` keep a `.claude-pull-orgs.json`
 next to the manifest, with the ids that each organization listed. For an item that's gone from the

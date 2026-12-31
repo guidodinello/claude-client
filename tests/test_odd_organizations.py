@@ -575,6 +575,7 @@ def test_org_id_says_as_before_that_an_account_has_no_chats(server):
             "one isn't an object",
             id="not an object",
         ),
+        pytest.param({}, "the organizations, but not as a list", id="not a list"),
     ],
 )
 def test_push_many_raises_rather_than_blame_each_file_for_the_organizations(
