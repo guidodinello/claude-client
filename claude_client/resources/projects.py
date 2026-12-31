@@ -10,7 +10,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have
-from .._files import save_text, stat_if_there
+from .._files import is_there, save_text
 from .._outcome import (
     FailureCause,
     ItemKind,
@@ -547,11 +547,15 @@ class ProjectsResource:
             entries |= _org_record.entries_to_keep(out_root, previous, listed, recorded, orgs)
         to_save = {**previous, **entries}
         if prune:
+            # An error that stops the run must not cost the record of what it has pulled.
+            _manifest.save(out_root, to_save)
             for uuid, slug in _manifest.prune_targets(previous, entries):
                 folder = out_root / slug
                 error = _remove_folder(folder)
-                if error is not None and stat_if_there(folder) is not None:
+                # Asked even without an error: rmtree says nothing about a link to nothing.
+                if is_there(folder):
                     # Its entry stays in the manifest, so the next prune tries again.
+                    error = error or OSError("still there")
                     results.projects.append(_not_removed(uuid, folder, error))
                     continue
                 if uuid not in entries:

@@ -10,6 +10,7 @@ from rich.progress import Progress
 from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have, refuse
 from .._files import (
+    is_there,
     media_type,
     names_in,
     save_download,
@@ -476,7 +477,7 @@ class ConversationsResource:
                         _manifest.stays_inside(out / ATTACHMENTS_DIR, uuid)
                         and _manifest.stays_inside(out, f"{ATTACHMENTS_DIR}/{uuid}")
                     )
-                    if is_ours and stat_if_there(attachments_dir) is not None:
+                    if is_ours and is_there(attachments_dir):
                         try:
                             shutil.rmtree(attachments_dir)
                         except OSError as exc:

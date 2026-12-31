@@ -38,6 +38,18 @@ def stat_if_there(path: Path) -> os.stat_result | None:
         return None
 
 
+def is_there(path: Path) -> bool:
+    """
+    True if anything is at `path`, a link too, which isn't followed. Raises if it couldn't
+    be looked at. Where a link to nothing must not be taken for nothing, use this.
+    """
+    try:
+        path.lstat()
+    except FileNotFoundError, NotADirectoryError:
+        return False
+    return True
+
+
 def names_in(directory: Path) -> list[str]:
     """
     The names in a folder, none if there's no folder there. Raises if it couldn't be listed.

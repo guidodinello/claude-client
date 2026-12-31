@@ -268,3 +268,91 @@ def test_a_chats_images_on_a_failing_disk_stop_the_pull(server, client, tmp_path
 
     assert (tmp_path / "gone-c1.md").exists()
     assert "c1" in _tracked(tmp_path)
+
+
+def _points_nowhere(link: Path, scratch: Path) -> None:
+    link.symlink_to(scratch / "not-mounted")
+
+
+def _points_at_itself(link: Path, scratch: Path) -> None:
+    link.symlink_to(link)
+
+
+def _points_past_a_locked_folder(link: Path, scratch: Path) -> None:
+    (scratch / "locked" / "target").mkdir(parents=True)
+    link.symlink_to(scratch / "locked" / "target")
+    (scratch / "locked").chmod(0o000)
+
+
+BROKEN_LINKS = pytest.mark.parametrize(
+    "make_link",
+    [
+        _points_nowhere,
+        _points_at_itself,
+        pytest.param(
+            _points_past_a_locked_folder,
+            marks=pytest.mark.skipif(os.geteuid() == 0, reason="root searches any folder"),
+        ),
+    ],
+)
+
+
+@pytest.fixture()
+def unlock(tmp_path):
+    yield
+    if (tmp_path / "locked").exists():
+        (tmp_path / "locked").chmod(0o700)
+
+
+@BROKEN_LINKS
+def test_a_link_to_nothing_reachable_in_place_of_a_project_folder_is_reported(
+    server, client, tmp_path, unlock, make_link
+):
+    out = tmp_path / "mirror"
+    folder = _gone_project(server, client, out)
+    shutil.rmtree(folder)
+    make_link(folder, tmp_path)
+
+    result = client.projects.pull_all(out, prune=True)
+
+    assert [item.id for item in result.not_saved] == ["p1"]
+    assert result.deleted == []
+    assert folder.is_symlink()
+    assert _tracked(out) == ["p1", "p2"]
+
+
+@BROKEN_LINKS
+def test_a_link_to_nothing_reachable_in_place_of_a_chats_images_is_reported(
+    server, client, tmp_path, unlock, make_link
+):
+    out = tmp_path / "mirror"
+    images = _gone_chat(server, client, out)
+    shutil.rmtree(images)
+    make_link(images, tmp_path)
+
+    result = client.conversations.pull(P, out, prune=True)
+
+    assert [item.id for item in result.not_saved] == ["c1"]
+    assert (out / "gone-c1.md").exists()
+    assert images.is_symlink()
+    assert _tracked(out) == ["c1", "c2"]
+
+
+def test_a_project_new_to_a_run_that_stops_in_the_prune_is_tracked(
+    server, client, tmp_path, monkeypatch
+):
+    _gone_project(server, client, tmp_path)
+    server.add_project("p3", "New")
+    real = os.unlink
+
+    def unlink(path, *, dir_fd=None):
+        if dir_fd is not None and path == "project.md":  # how `rmtree` deletes
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        real(path, dir_fd=dir_fd)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "unlink", unlink)
+        with pytest.raises(OSError, match=os.strerror(errno.EIO)):
+            client.projects.pull_all(tmp_path, prune=True)
+
+    assert _tracked(tmp_path) == ["p1", "p2", "p3"]
