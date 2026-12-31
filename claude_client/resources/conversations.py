@@ -9,7 +9,7 @@ from rich.progress import Progress
 
 from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have, refuse
-from .._files import media_type, save_download, save_text, suffix_for
+from .._files import media_type, save_download, save_text, stat_if_there, suffix_for
 from .._outcome import (
     ItemKind,
     NotSaved,
@@ -354,10 +354,10 @@ class ConversationsResource:
                 and prior is not None
                 and prior.updated_at
                 and prior.updated_at == conv_meta.get("updated_at")
-                and (out / prior.filename).exists()
+                and stat_if_there(out / prior.filename) is not None
                 and uuid not in names.sharing
                 and (prior.render_version or 0) >= RENDER_VERSION
-                and all((out / relpath).exists() for relpath in prior.attachments or ())
+                and all(stat_if_there(out / path) is not None for path in prior.attachments or ())
             ):
                 report[prior.filename] = PullStatus.UNCHANGED
                 continue
@@ -467,7 +467,7 @@ class ConversationsResource:
                     _manifest.stays_inside(out / ATTACHMENTS_DIR, uuid)
                     and _manifest.stays_inside(out, f"{ATTACHMENTS_DIR}/{uuid}")
                 )
-                if is_ours and attachments_dir.exists():
+                if is_ours and stat_if_there(attachments_dir) is not None:
                     shutil.rmtree(attachments_dir)
                     report[f"{ATTACHMENTS_DIR}/{uuid}"] = PullStatus.DELETED
         for item in report.not_saved:

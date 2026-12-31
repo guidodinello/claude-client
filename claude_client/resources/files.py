@@ -7,7 +7,7 @@ from curl_cffi.requests.exceptions import RequestException
 from rich.progress import Progress
 
 from .. import _manifest
-from .._files import media_type, save_download, save_text, suffix_for
+from .._files import media_type, save_download, save_text, stat_if_there, suffix_for
 from .._outcome import (
     ItemKind,
     NotSaved,
@@ -183,7 +183,7 @@ class FilesResource:
         files: dict[str, ProjectFileDict] | None = None
         with report.item(ItemKind.FILE, project_id, _LISTING_NAME):
             files = _by_uuid(self.list(project_id))
-        if files is None or (not files and not out.exists()):
+        if files is None or (not files and stat_if_there(out) is None):
             return
 
         out.mkdir(parents=True, exist_ok=True)
@@ -257,7 +257,7 @@ class FilesResource:
         save_download(out / filename, resp.content)
         for copy in copies:
             # Not by name: on some filesystems two spellings are the same file.
-            if (out / copy).exists() and not (out / copy).samefile(out / filename):
+            if stat_if_there(out / copy) is not None and not (out / copy).samefile(out / filename):
                 (out / copy).unlink()
         report[filename] = PullStatus.UPDATED if copies else PullStatus.CREATED
         return filename

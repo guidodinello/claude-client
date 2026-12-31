@@ -15,6 +15,7 @@ from typing import Any
 
 from logger import get_logger
 
+from ._files import stat_if_there
 from .exceptions import NotFoundError
 
 logger = get_logger(__name__)
@@ -74,7 +75,7 @@ def load(directory: Path) -> dict[str, ManifestEntry]:
     The keys aren't checked, since memory's start with "/": check one before using it as a path.
     """
     path = directory / MANIFEST_NAME
-    if not path.exists():
+    if stat_if_there(path) is None:
         return {}
     backup = path.with_name(path.name + ".corrupt")
     try:

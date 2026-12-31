@@ -10,7 +10,7 @@ from rich.progress import Progress
 
 from .. import _manifest
 from .._answers import OrgsRefusedError, RefusedAnswerError, must_be_list
-from .._files import save_text
+from .._files import save_text, stat_if_there
 from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, PullStatus, listed_id
 from .._transport import BASE_URL, Transport
 from ..exceptions import UploadError
@@ -143,7 +143,7 @@ class DocsResource:
         other bytes out would replace a good doc with damaged text.
         """
         path = Path(file_path)
-        if not path.exists():
+        if stat_if_there(path) is None:
             raise FileNotFoundError(f"File not found: {file_path}")
         try:
             content = path.read_bytes().decode("utf-8")
