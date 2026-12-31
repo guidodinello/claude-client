@@ -1,7 +1,8 @@
 """
 "I couldn't look" is not "it isn't there".
 
-Since Python 3.14, `Path.exists` answers False for any error. A pull that believed it would
+Since Python 3.14, `Path.exists` answers False for any error, and `Path.glob` has always
+answered "nothing here" for a folder it couldn't read. A pull that believed either would
 overwrite, forget or skip what is still on disk.
 """
 
@@ -14,12 +15,14 @@ from pathlib import Path
 import pytest
 
 from claude_client import ClaudeClient
-from claude_client._files import stat_if_there
+from claude_client._files import names_in, stat_if_there
 from claude_client._manifest import MANIFEST_NAME
 
-from .fake_claude import ORG, FakeClaude, image
+from .fake_claude import ORG, PDF_BYTES, FakeClaude, image, status
 
 P = "p1"
+# A folder fails when it's opened, or after it has given one name.
+OPEN_OR_MIDWAY = pytest.mark.parametrize("midway", [False, True], ids=["at open", "midway"])
 
 
 @pytest.fixture()
@@ -185,3 +188,192 @@ def test_stat_if_there_raises_when_it_couldnt_look(monkeypatch, tmp_path, code):
 
         with pytest.raises(OSError, match="synthetic"):
             stat_if_there(tmp_path)
+
+
+class _CutListing:
+    """A listing that gives its first entry and then fails."""
+
+    def __init__(self, listing, error: OSError) -> None:
+        self._listing = listing
+        self._error = error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc_info: object) -> None:
+        self._listing.close()
+
+    def __iter__(self):
+        yield next(self._listing)
+        raise self._error
+
+
+def _fail_one_listing(
+    patched: pytest.MonkeyPatch,
+    folder: Path,
+    code: int,
+    *,
+    midway: bool = False,
+    when=lambda: True,
+) -> None:
+    """The first listing of `folder` made once `when` is true fails. All others are real."""
+    real = os.scandir
+    failed = []
+
+    def scandir(path="."):
+        # An int is a descriptor, which is how `shutil.rmtree` lists.
+        if failed or isinstance(path, int) or Path(path) != folder or not when():
+            return real(path)
+        failed.append(path)
+        error = OSError(code, os.strerror(code), str(path))
+        if midway:
+            return _CutListing(real(path), error)
+        raise error
+
+    patched.setattr(os, "scandir", scandir)
+
+
+def _saved_original(server, client, tmp_path) -> Path:
+    """An uploaded file saved as it was, which claude.ai answers with something else now."""
+    server.add_file(P, "pdf-1", "report.pdf")
+    client.projects.pull(P, tmp_path)
+    server.file_bodies["pdf-1"] = b"not what was uploaded"
+    return tmp_path / "files" / "pdf-1-report.pdf"
+
+
+@OPEN_OR_MIDWAY
+def test_a_file_whose_folder_cant_be_read_is_not_replaced_or_pruned(
+    server, client, tmp_path, monkeypatch, midway
+):
+    original = _saved_original(server, client, tmp_path)
+    manifest = (tmp_path / "files" / MANIFEST_NAME).read_text()
+
+    with monkeypatch.context() as patched:
+        _fail_one_listing(patched, original.parent, errno.EACCES, midway=midway)
+        result = client.projects.pull(P, tmp_path, prune=True)
+
+    assert original.read_bytes() == PDF_BYTES
+    assert (tmp_path / "files" / MANIFEST_NAME).read_text() == manifest
+    assert [(item.id, item.reason) for item in result.not_saved] == [
+        ("pdf-1", "local file (EACCES)")
+    ]
+
+
+@OPEN_OR_MIDWAY
+def test_a_files_folder_on_a_failing_disk_stops_the_pull(
+    server, client, tmp_path, monkeypatch, midway
+):
+    original = _saved_original(server, client, tmp_path)
+
+    with monkeypatch.context() as patched:
+        _fail_one_listing(patched, original.parent, errno.EIO, midway=midway)
+        with pytest.raises(OSError, match=os.strerror(errno.EIO)):
+            client.projects.pull(P, tmp_path, prune=True)
+
+    assert original.read_bytes() == PDF_BYTES
+
+
+def test_an_index_that_cant_see_the_files_is_kept_and_nothing_is_pruned(
+    server, client, tmp_path, monkeypatch
+):
+    server.add_file(P, "old-1", "old.pdf")
+    client.projects.pull(P, tmp_path)
+    out = tmp_path / "files"
+    index = (out / "index.md").read_text()
+    server.files[P].clear()
+    server.add_file(P, "new-1", "new.pdf")
+
+    with monkeypatch.context() as patched:
+        # The new file's own listing comes before it's on disk: the next one is the index's.
+        _fail_one_listing(patched, out, errno.EACCES, when=(out / "new-1-new.pdf").exists)
+        result = client.projects.pull(P, tmp_path, prune=True)
+
+    assert [item.name for item in result.not_saved] == ["index.md"]
+    assert (out / "index.md").read_text() == index
+    assert (out / "old-1-old.pdf").exists()
+    assert sorted(_tracked(out)) == ["new-1", "old-1"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+def test_a_files_folder_without_read_permission_keeps_the_original(server, client, tmp_path):
+    original = _saved_original(server, client, tmp_path)
+
+    original.parent.chmod(0o300)  # it can be entered and written to, but not listed
+    try:
+        result = client.projects.pull(P, tmp_path, prune=True)
+    finally:
+        original.parent.chmod(0o700)
+
+    assert [item.name for item in result.not_saved] == ["pdf-1-report.pdf", "index.md"]
+    assert original.read_bytes() == PDF_BYTES
+
+
+def _saved_chat(server, client, tmp_path) -> Path:
+    """A chat saved with its image, then changed on the web, where the image is now gone."""
+    server.add_chat("c1", "pics", project=P, files=[image("img-1")])
+    client.conversations.pull(P, tmp_path)
+    server.conversations["c1"]["updated_at"] = "t2"
+    server.faults["/files/img-1/preview"] = status(404)
+    return tmp_path / "pics-c1.md"
+
+
+@OPEN_OR_MIDWAY
+def test_a_chat_whose_images_folder_cant_be_read_keeps_its_links(
+    server, client, tmp_path, monkeypatch, midway
+):
+    saved = _saved_chat(server, client, tmp_path)
+    markdown = saved.read_text()
+    manifest = (tmp_path / MANIFEST_NAME).read_text()
+
+    with monkeypatch.context() as patched:
+        folder = tmp_path / "attachments" / "c1"
+        _fail_one_listing(patched, folder, errno.EACCES, midway=midway)
+        result = client.conversations.pull(P, tmp_path)
+
+    assert saved.read_text() == markdown
+    assert (tmp_path / MANIFEST_NAME).read_text() == manifest
+    assert [(item.id, item.reason) for item in result.not_saved] == [("c1", "local file (EACCES)")]
+
+    client.conversations.pull(P, tmp_path)  # the next run reads the folder, and finds the image
+
+    assert "attachments/c1/img-1-shot.webp" in saved.read_text()
+
+
+@OPEN_OR_MIDWAY
+def test_an_images_folder_on_a_failing_disk_stops_the_pull(
+    server, client, tmp_path, monkeypatch, midway
+):
+    saved = _saved_chat(server, client, tmp_path)
+    markdown = saved.read_text()
+
+    with monkeypatch.context() as patched:
+        folder = tmp_path / "attachments" / "c1"
+        _fail_one_listing(patched, folder, errno.EIO, midway=midway)
+        with pytest.raises(OSError, match=os.strerror(errno.EIO)):
+            client.conversations.pull(P, tmp_path)
+
+    assert saved.read_text() == markdown
+
+
+def test_names_in_takes_a_folder_that_isnt_there_as_empty(tmp_path):
+    assert names_in(tmp_path / "missing") == []
+
+
+@pytest.mark.parametrize(
+    ("code", "midway"),
+    [
+        (errno.EACCES, False),
+        (errno.EACCES, True),
+        (errno.EIO, False),
+        (errno.EIO, True),
+        (errno.ENOENT, True),  # halfway, it means the listing was cut
+    ],
+)
+def test_names_in_raises_when_it_couldnt_list(tmp_path, monkeypatch, code, midway):
+    (tmp_path / "a").write_text("x")
+    (tmp_path / "b").write_text("x")
+
+    with monkeypatch.context() as patched:
+        _fail_one_listing(patched, tmp_path, code, midway=midway)
+        with pytest.raises(OSError, match=os.strerror(code)):
+            names_in(tmp_path)

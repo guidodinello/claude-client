@@ -38,6 +38,20 @@ def stat_if_there(path: Path) -> os.stat_result | None:
         return None
 
 
+def names_in(directory: Path) -> list[str]:
+    """
+    The names in a folder, none if there's no such folder. Raises if it couldn't be listed.
+
+    `Path.glob` drops that error, also halfway, and answers as if nothing was there.
+    """
+    try:
+        entries = os.scandir(directory)
+    except FileNotFoundError:  # only here: later on, it means that the listing was cut
+        return []
+    with entries:
+        return [entry.name for entry in entries]
+
+
 def _write(dest: Path, data: bytes) -> None:
     """
     Write via a temp file then a rename, so `dest` is never half written: it's the old
