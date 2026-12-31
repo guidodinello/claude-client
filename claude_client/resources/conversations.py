@@ -637,7 +637,7 @@ class ConversationsResource:
         out = Path(out_dir)
         orgs = self._t.account_orgs
         if not orgs.with_chat:
-            _manifest.check_no_orgs(out)
+            _manifest.check_no_orgs(out, orgs.unreadable)
         report = PullReport()
         recorded = _org_record.load(out)
         _org_record.report_missing(report, orgs, recorded)

@@ -12,6 +12,7 @@ from typing import Self
 from logger import init_logging
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
+from ._answers import RefusedAnswerError
 from ._outcome import SAVED_STATUSES, NotSaved, PullReport, printable
 from .client import ClaudeClient
 from .exceptions import AuthError, NotFoundError, UploadError
@@ -266,12 +267,20 @@ class _ConversationOptions:
 def _project_list(options: _AccountOptions) -> None:
     client = _client(options.token)
     projects = client.projects.list()
-    if not projects:
+    unreadable = client.orgs.unreadable_ids()
+    if not projects and not unreadable:
         print("No projects found.")
         return
     for org_id, p in projects:
         suffix = "  archived" if is_archived(p) else ""
         print(f"{org_id}  {p['uuid']}  {project_name(p, p['uuid'])}{suffix}")
+    for org_id in unreadable:
+        print(
+            f"Could not read organization {org_id}, so its projects aren't listed.",
+            file=sys.stderr,
+        )
+    if unreadable:
+        sys.exit(1)
 
 
 def _project_show(options: _ProjectOptions) -> None:
@@ -645,5 +654,7 @@ def main() -> None:
         sys.exit(f"Auth error: {exc}")
     except NotFoundError as exc:
         sys.exit(f"Not found: {exc}")
+    except RefusedAnswerError as exc:
+        sys.exit(f"Error: {exc}")
     except KeyboardInterrupt:
         sys.exit(130)

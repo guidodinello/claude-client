@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -122,7 +122,7 @@ def has_a_backup(directory: Path) -> bool:
         return True
 
 
-def check_no_orgs(directory: Path) -> None:
+def check_no_orgs(directory: Path, unreadable: Sequence[str]) -> None:
     """
     For a pull that found no organization to list, so it knows nothing about what's on the
     web: raise if `directory` has a backup, which is suspicious, else only warn.
@@ -130,6 +130,8 @@ def check_no_orgs(directory: Path) -> None:
     Either way the pull must end there. Going on would read as "everything was deleted".
     """
     problem = "This account has no organization with chats"
+    if unreadable:
+        problem += f" that could be read (couldn't read: {', '.join(unreadable)})"
     if has_a_backup(directory):
         raise NotFoundError(f"{problem}, but {directory} has a backup. Nothing was changed.")
     logger.warning("%s: nothing to pull into %s", problem, directory)

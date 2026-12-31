@@ -1376,8 +1376,8 @@ def test_export_without_a_key_fails_and_keeps_the_previous_file(
     _set_project_file_keys(server, _without(key))
     server.requested.clear()
 
-    with pytest.raises(ValueError, match=f'without "{key}"'):
-        _run_cli(monkeypatch, "project", "export", P, str(out))
+    with pytest.raises(SystemExit, match=f'Error: .*without "{key}"'):
+        cli.main()  # the same command line again
 
     assert out.read_bytes() == before
     assert server.chat_requests() == []

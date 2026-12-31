@@ -80,6 +80,7 @@ ARCHIVED = {"uuid": "old-proj", "name": "Old Project", "archived_at": ARCHIVED_A
 @patch("claude_client.cli._client")
 def test_project_list_marks_only_archived_rows(mock_client, capsys):
     mock_client.return_value.projects.list.return_value = [(ORG_ID, ACTIVE), (ORG_ID, ARCHIVED)]
+    mock_client.return_value.orgs.unreadable_ids.return_value = []
 
     _project_list(_AccountOptions(TOKEN))
 

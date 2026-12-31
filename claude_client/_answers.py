@@ -22,21 +22,31 @@ class RefusedAnswerError(ValueError):
     """
 
 
-def refuse(problem: str) -> NoReturn:
+class OrgsRefusedError(RefusedAnswerError):
     """
-    Log `problem` and raise it as a ValueError (a `RefusedAnswerError`).
+    The organizations aren't a list of objects, or none with chat could be read. These are
+    failures of the whole account, so `push_many` raises them instead of counting them against
+    a file.
+    """
+
+
+def refuse(problem: str, error: type[RefusedAnswerError] = RefusedAnswerError) -> NoReturn:
+    """
+    Log `problem` and raise it as a ValueError (an `error`).
 
     It's logged because an item's failure only keeps the error's class name. Write it in our own
     words, never quoting the answer: it ends up in logs and notifications.
     """
     logger.warning("%s", problem)
-    raise RefusedAnswerError(problem)
+    raise error(problem)
 
 
-def must_be_list(value: object, what: str) -> list[Any]:
-    """`value`, or a ValueError if it isn't a list. `what` is what claude.ai was asked for."""
+def must_be_list(
+    value: object, what: str, error: type[RefusedAnswerError] = RefusedAnswerError
+) -> list[Any]:
+    """`value`, or an `error` if it isn't a list. `what` is what claude.ai was asked for."""
     if not isinstance(value, list):
-        refuse(f"claude.ai sent {what}, but not as a list")
+        refuse(f"claude.ai sent {what}, but not as a list", error)
     return value
 
 
