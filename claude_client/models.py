@@ -324,6 +324,10 @@ class ProjectPullResult:
 
     `docs`, `conversations` and `files` hold whatever was done, even if the pull failed.
     `project` is about the project itself: its `project.md`, and its pull if that failed.
+
+    `deleted_on_web` marks a project that isn't listed any more and whose folder a prune
+    couldn't remove whole. It wasn't pulled: `ok` is True, `project` says why the folder is
+    still there, `name` is the folder's and `org_id` is empty.
     """
 
     ok: bool
@@ -337,6 +341,7 @@ class ProjectPullResult:
     conversations: PullReport = field(default_factory=PullReport)
     files: PullReport = field(default_factory=PullReport)
     project: PullReport = field(default_factory=PullReport)
+    deleted_on_web: bool = False
 
     def __bool__(self) -> bool:
         return self.ok
@@ -365,7 +370,8 @@ class AccountPullResult(dict[str, ProjectPullResult]):
     What `ProjectsResource.pull_all` did: `{project name: result}`, plus `projects`.
 
     Projects can share a name, and then the dict only shows the last one. `projects` has
-    one result per listed project, so use it to see them all.
+    one result per listed project, so use it to see them all. It also has one for each
+    deleted project whose folder couldn't be removed (`ProjectPullResult.deleted_on_web`).
 
     `orgs` has the organizations that should have been pulled and weren't: it's empty if
     there's none.

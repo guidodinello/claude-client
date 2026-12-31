@@ -1,6 +1,7 @@
 import builtins
 import shutil
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from logger import get_logger
@@ -19,6 +20,7 @@ from .._outcome import (
     item_failure,
     listed_id,
     printable,
+    stops_run,
 )
 from .._transport import BASE_URL, Transport
 from ..exceptions import NotFoundError
@@ -115,6 +117,39 @@ def _resolve_project_slugs(
                 del pending[uuid]
         taken.update(resolved.values())
     return resolved | {uuid: f"{slug}-{uuid}" for uuid, slug in pending.items()}
+
+
+def _remove_folder(folder: Path) -> OSError | None:
+    """
+    Delete `folder`, going on past what can't be deleted. Returns the first error if
+    something may be left, None if nothing is. Raises one that stops the run.
+    """
+    errors: list[OSError] = []
+
+    def note(_function: object, _path: str, exc: BaseException) -> None:
+        if isinstance(exc, FileNotFoundError):  # already gone
+            return
+        if not isinstance(exc, OSError) or stops_run(exc):
+            raise exc
+        errors.append(exc)
+
+    shutil.rmtree(folder, onexc=note)
+    return errors[0] if errors else None
+
+
+def _not_removed(uuid: str, folder: Path, error: OSError) -> ProjectPullResult:
+    """The result that reports the folder of a project gone from the web as still there."""
+    failure = item_failure(ItemKind.PROJECT, uuid, folder.name, error)
+    report = PullReport()
+    report.fail(replace(failure, detail=f"{failure.detail}, folder not removed"))
+    return ProjectPullResult(
+        ok=True,  # there's nothing to pull again
+        uuid=uuid,
+        name=folder.name,
+        path=folder,
+        project=report,
+        deleted_on_web=True,
+    )
 
 
 class ProjectsResource:
@@ -426,9 +461,13 @@ class ProjectsResource:
         the web (via `pull`) and to remove local project directories for projects deleted
         on the web. A project directory is only removed once its uuid is confirmed
         absent from the remote project list; a project whose own pull fails is never
-        pruned, even with prune=True. Two projects that would slugify to the same
-        directory name (e.g. same name in different orgs) are disambiguated with a
-        uuid suffix so neither's pull overwrites the other's mirror.
+        pruned, even with prune=True. One that can't be removed whole stays in the
+        manifest, for the next prune to try again, and has a result of its own in
+        `projects`, not in the map (see `ProjectPullResult.deleted_on_web`).
+
+        Two projects that would slugify to the same directory name (e.g. same name in
+        different orgs) are disambiguated with a uuid suffix so neither's pull overwrites
+        the other's mirror.
 
         An org whose capabilities can't be read, or that was pulled here before and has no chat
         now, isn't pulled. It's in the result's `orgs` and `not_saved`, and nothing of it is
@@ -509,11 +548,15 @@ class ProjectsResource:
         to_save = {**previous, **entries}
         if prune:
             for uuid, slug in _manifest.prune_targets(previous, entries):
-                shutil.rmtree(out_root / slug, ignore_errors=True)
+                folder = out_root / slug
+                error = _remove_folder(folder)
+                if error is not None and stat_if_there(folder) is not None:
+                    # Its entry stays in the manifest, so the next prune tries again.
+                    results.projects.append(_not_removed(uuid, folder, error))
+                    continue
                 if uuid not in entries:
                     to_save.pop(uuid, None)
-                if stat_if_there(out_root / slug) is None:
-                    results.deleted.append(slug)
+                results.deleted.append(slug)
 
         _manifest.save(out_root, to_save)
         return results

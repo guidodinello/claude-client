@@ -407,10 +407,12 @@ def _docs_pull(options: _PullOptions) -> None:
 def _account_pull(options: _AccountPullOptions) -> None:
     client = _client(options.token)
     results = client.projects.pull_all(options.output_dir, force=options.force, prune=options.prune)
-    for project in results.projects:
+    # A deleted project's folder that stayed isn't a project pulled: it's in the gaps.
+    pulled = [project for project in results.projects if not project.deleted_on_web]
+    for project in pulled:
         print(printable(f"  [{'ok' if project.ok else 'FAILED'}] {project.name}"))
-    succeeded = sum(project.ok for project in results.projects)
-    print(f"Pulled {succeeded}/{len(results.projects)} project(s) to {options.output_dir}/")
+    succeeded = sum(project.ok for project in pulled)
+    print(f"Pulled {succeeded}/{len(pulled)} project(s) to {options.output_dir}/")
     _report_gaps(results)
 
 

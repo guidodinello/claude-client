@@ -1,6 +1,8 @@
 """What keeps a pull from deleting, overwriting or crashing when nothing asked it to."""
 
+import errno
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -131,3 +133,82 @@ def test_prune_forgets_a_project_folder_already_deleted_by_hand(server, client, 
 
     assert result.deleted == ["gone"]
     assert _tracked(tmp_path) == ["p2"]
+
+
+# ------------------------------------------------------- a folder that can't be removed
+
+
+def _gone_project(server, client, tmp_path) -> Path:
+    """The folder of a project pulled once and then deleted on the web."""
+    server.add_project("p1", "Gone")
+    server.add_doc("p1", "d1", "notes.md", content="words")
+    server.add_project("p2", "Stays")
+    client.projects.pull_all(tmp_path)
+    del server.projects["p1"]
+    return tmp_path / "gone"
+
+
+def _not_saved(result) -> list[tuple[str, str, str, str]]:
+    return [(item.kind, item.id, item.name, item.reason) for item in result.not_saved]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes from any folder")
+def test_a_project_folder_that_cant_be_removed_is_reported_and_tried_again(
+    server, client, tmp_path
+):
+    folder = _gone_project(server, client, tmp_path)
+
+    (folder / "docs").chmod(0o500)  # nothing can be deleted from it
+    try:
+        result = client.projects.pull_all(tmp_path, prune=True)
+    finally:
+        (folder / "docs").chmod(0o700)
+
+    assert _not_saved(result) == [
+        ("project", "p1", "gone", "local file (EACCES, folder not removed)")
+    ]
+    assert result.deleted == []
+    assert (folder / "docs" / "notes.md").exists()
+    assert not (folder / "project.md").exists()  # the rest of it was removed
+    assert _tracked(tmp_path) == ["p1", "p2"]
+    [gone] = [project for project in result.projects if project.deleted_on_web]
+    assert (gone.ok, gone.path) == (True, folder)  # there's nothing to pull again
+    assert list(result) == ["Stays"]
+
+    result = client.projects.pull_all(tmp_path, prune=True)
+
+    assert result.deleted == ["gone"]
+    assert result.not_saved == []
+    assert not folder.exists()
+    assert _tracked(tmp_path) == ["p2"]
+
+
+def test_a_link_in_place_of_a_project_folder_is_reported_and_left_alone(server, client, tmp_path):
+    folder = _gone_project(server, client, tmp_path / "mirror")
+    elsewhere = tmp_path / "elsewhere"
+    folder.rename(elsewhere)
+    folder.symlink_to(elsewhere)
+
+    result = client.projects.pull_all(tmp_path / "mirror", prune=True)
+
+    assert [item.id for item in result.not_saved] == ["p1"]
+    assert result.deleted == []
+    assert folder.is_symlink()
+    assert (elsewhere / "docs" / "notes.md").exists()
+
+
+def test_a_project_folder_on_a_failing_disk_stops_the_pull(server, client, tmp_path, monkeypatch):
+    _gone_project(server, client, tmp_path)
+    real = os.unlink
+
+    def unlink(path, *, dir_fd=None):
+        if dir_fd is not None and path == "project.md":  # how `rmtree` deletes
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        real(path, dir_fd=dir_fd)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "unlink", unlink)
+        with pytest.raises(OSError, match=os.strerror(errno.EIO)):
+            client.projects.pull_all(tmp_path, prune=True)
+
+    assert _tracked(tmp_path) == ["p1", "p2"]
