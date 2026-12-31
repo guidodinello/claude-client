@@ -9,7 +9,8 @@ Without the file, or with a damaged one, nothing is known about where the items 
 """
 
 import json
-from collections.abc import Container, Mapping, Set
+from collections.abc import Container, Mapping
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 
 from logger import get_logger
@@ -45,10 +46,10 @@ def _is_ids(value: object) -> bool:
 
 def save(
     directory: Path,
-    recorded: Mapping[str, Set[str]],
-    listed: Mapping[str, Set[str]],
+    recorded: Mapping[str, AbstractSet[str]],
+    listed: Mapping[str, AbstractSet[str]],
     orgs: AccountOrgs,
-    tracked: Set[str],
+    tracked: AbstractSet[str],
 ) -> None:
     """
     Add what each organization listed in this run to what was `recorded` before.
@@ -91,8 +92,8 @@ def report_missing(report: PullReport, orgs: AccountOrgs, known: Container[str])
 def entries_to_keep(
     directory: Path,
     previous: Mapping[str, _manifest.ManifestEntry],
-    listed: Mapping[str, Set[str]],
-    recorded: Mapping[str, Set[str]],
+    listed: Mapping[str, AbstractSet[str]],
+    recorded: Mapping[str, AbstractSet[str]],
     orgs: AccountOrgs,
 ) -> dict[str, _manifest.ManifestEntry]:
     """
