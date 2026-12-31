@@ -38,7 +38,6 @@ line-length = 100
 
 [tool.ruff.lint]
 extend-select = ["A003", "ASYNC", "B", "F", "RUF006"]
-ignore = ["TRY004"]  # wrong type in outside data is a ValueError
 
 [tool.ruff.lint.isort]
 known-first-party = ["claude_client"]
