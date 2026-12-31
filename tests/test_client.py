@@ -1165,7 +1165,7 @@ def test_conversation_to_markdown_renders_each_branch_as_thread_in_order():
     )
 
     thread1, thread2 = md.split("#### Thread 1\n")[1].split("#### Thread 2\n")
-    order = lambda s: [t for t in ("a", "b", "c1", "c2", "d") if f"<{t}>" in s]  # noqa: E731
+    order = lambda s: [t for t in ("a", "b", "c1", "c2", "d") if f"<{t}>" in s]
     assert order(thread1) == ["a", "b", "c1", "d"]
     assert order(thread2) == ["a", "b", "c2"]
     assert thread1.index("<c1>") < thread1.index("<d>")

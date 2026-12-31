@@ -34,12 +34,11 @@ build-backend = "hatchling.build"
 packages = ["claude_client"]
 
 [tool.ruff]
-target-version = "py314"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "BLE001", "RUF100"]
-ignore = ["SIM108"]
+extend-select = ["A003", "ASYNC", "B", "F", "RUF006"]
+ignore = ["TRY004"]  # wrong type in outside data is a ValueError
 
 [tool.ruff.lint.isort]
 known-first-party = ["claude_client"]
@@ -56,5 +55,5 @@ dev = [
     "pre-commit>=4.6.0",
     "pyright>=1.1.414",
     "pytest>=9.0.3",
-    "ruff>=0.15.12",
+    "ruff>=0.17",
 ]
