@@ -469,7 +469,14 @@ class ConversationsResource:
                 if (uuid := conv["uuid"]) not in entries
                 or entries[uuid].filename != conversation_filename(conv, full_uuid=True)
             }
-            targets = _manifest.prune_targets(previous, entries, listed, directory=out)
+
+            def held(uuid: str, filename: str, exc: OSError) -> None:
+                report.fail(item_failure(ItemKind.CONVERSATION, uuid, filename, exc))
+                to_save[uuid] = previous[uuid]  # under its old name, for a later prune
+
+            targets = _manifest.prune_targets(
+                previous, entries, listed, directory=out, on_held=held
+            )
             for uuid, filename in targets:
                 if uuid not in entries:
                     attachments_dir = out / ATTACHMENTS_DIR / uuid
@@ -488,8 +495,10 @@ class ConversationsResource:
                             continue
                         report[f"{ATTACHMENTS_DIR}/{uuid}"] = PullStatus.DELETED
                     to_save.pop(uuid, None)
-                (out / filename).unlink(missing_ok=True)
-                report[filename] = PullStatus.DELETED
+                # An older client saved some chats in one file: one that's kept keeps it.
+                if all(entry.filename != filename for entry in to_save.values()):
+                    (out / filename).unlink(missing_ok=True)
+                    report[filename] = PullStatus.DELETED
         for item in report.not_saved:
             if item.kind is not ItemKind.CONVERSATION or item.id not in to_save:
                 continue

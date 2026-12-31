@@ -8,7 +8,7 @@ only disambiguates on collision (see `docs.py::_resolve_doc_filenames`).
 
 import json
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -165,6 +165,7 @@ def prune_targets(
     listed: Mapping[str, str] | None = None,
     *,
     directory: Path,
+    on_held: Callable[[str, str, OSError], None],
 ) -> list[tuple[str, str]]:
     """
     (uuid, filename) pairs from a prior manifest that no longer belong to any uuid in
@@ -192,6 +193,10 @@ def prune_targets(
     `directory` is where the files, or folders, are. A filename is never returned if it's
     another name of one in `current`: some filesystems ignore case, take "ß" for "ss", or
     give back an accented name in another form, and deleting the "old" name would delete it.
+
+    If a name can't be looked at, so can't be compared, nothing that might be the same file
+    is returned: `on_held` is told the uuid, filename and error of each one held back. An
+    error that stops the run is raised.
     """
     current_filenames = {entry.filename for entry in current.values()}
     # Not saved: no entry this run, or still the one carried over from the last run.
@@ -212,8 +217,24 @@ def prune_targets(
         targets.append((uuid, entry.filename))
     if not targets:
         return targets
-    kept = {identity(directory / filename) for filename in current_filenames} - {None}
-    return [target for target in targets if identity(directory / target[1]) not in kept]
+    try:
+        kept = {identity(directory / filename) for filename in current_filenames} - {None}
+    except OSError as exc:  # any target might be the name that couldn't be looked at
+        if stops_run(exc):
+            raise
+        for uuid, filename in targets:
+            on_held(uuid, filename, exc)
+        return []
+    unclaimed = []
+    for uuid, filename in targets:
+        try:
+            if identity(directory / filename) not in kept:
+                unclaimed.append((uuid, filename))
+        except OSError as exc:
+            if stops_run(exc):
+                raise
+            on_held(uuid, filename, exc)
+    return unclaimed
 
 
 def identity(path: Path) -> tuple[int, int] | None:

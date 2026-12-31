@@ -571,7 +571,13 @@ class ProjectsResource:
         if prune:
             # An error that stops the run must not cost the record of what it has pulled.
             _manifest.save(out_root, to_save)
-            for uuid, slug in _manifest.prune_targets(previous, entries, directory=out_root):
+
+            def held(uuid: str, slug: str, exc: OSError) -> None:
+                results.projects.append(_not_removed(uuid, out_root / slug, exc))
+
+            for uuid, slug in _manifest.prune_targets(
+                previous, entries, directory=out_root, on_held=held
+            ):
                 folder = out_root / slug
                 error = _remove_folder(folder)
                 # Asked even without an error: rmtree says nothing about a link to nothing.

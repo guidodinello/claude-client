@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from claude_client import ClaudeClient
+from claude_client import ClaudeClient, _manifest
 from claude_client._manifest import MANIFEST_NAME
 
 from .fake_claude import ORG, FakeClaude, image, status
@@ -542,3 +542,148 @@ def test_pruning_a_memory_file_never_deletes_the_file_it_shares_with_a_live_one(
 
     assert "deleted" not in result.values()
     assert (tmp_path / ORG / "gone.md").exists()
+
+
+# ------------------------------------------------------- a name that can't be compared
+
+
+def _cant_compare(monkeypatch, path: Path, code: int = errno.EACCES) -> None:
+    """Looking at `path` to compare it with other names fails. All else is real."""
+    real = _manifest.identity
+
+    def identity(other: Path):
+        if other == path:
+            raise OSError(code, os.strerror(code))
+        return real(other)
+
+    monkeypatch.setattr(_manifest, "identity", identity)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any folder")
+def test_a_memory_folder_that_cant_be_entered_holds_the_prune_back_and_the_pull_goes_on(
+    server, client, tmp_path
+):
+    server.orgs.append("org-2")
+    server.memory[ORG] = {"/topics/live.md": ("v1", "a"), "/gone.md": ("v1", "b")}
+    server.memory["org-2"] = {}
+    client.memory.pull(tmp_path)
+    del server.memory[ORG]["/gone.md"]
+    server.memory["org-2"]["/new.md"] = ("v1", "c")
+
+    (tmp_path / ORG / "topics").chmod(0o000)
+    try:
+        result = client.memory.pull(tmp_path, prune=True)
+    finally:
+        (tmp_path / ORG / "topics").chmod(0o700)
+
+    assert [(item.id, item.reason) for item in result.not_saved] == [
+        (f"{ORG}/topics/live.md", "local file (EACCES)"),
+        (f"{ORG}/gone.md", "local file (EACCES)"),
+    ]
+    assert result[f"{ORG}/gone.md"] == "failed"
+    assert (tmp_path / ORG / "gone.md").exists()
+    assert sorted(_tracked(tmp_path / ORG)) == ["/gone.md", "/topics/live.md"]
+    assert (tmp_path / "org-2" / "new.md").exists()
+
+    assert client.memory.pull(tmp_path, prune=True)[f"{ORG}/gone.md"] == "deleted"
+
+
+def test_a_project_folder_that_cant_be_compared_is_reported_and_kept(
+    server, client, tmp_path, monkeypatch
+):
+    folder = _gone_project(server, client, tmp_path)
+    _cant_compare(monkeypatch, folder)
+
+    result = client.projects.pull_all(tmp_path, prune=True)
+
+    assert _not_saved(result) == [
+        ("project", "p1", "gone", "local file (EACCES, folder not removed)")
+    ]
+    assert result.deleted == []
+    assert folder.exists()
+    assert _tracked(tmp_path) == ["p1", "p2"]
+
+
+def test_a_chat_file_that_cant_be_compared_is_reported_and_kept(
+    server, client, tmp_path, monkeypatch
+):
+    images = _gone_chat(server, client, tmp_path)
+    _cant_compare(monkeypatch, tmp_path / "gone-c1.md")
+
+    result = client.conversations.pull(P, tmp_path, prune=True)
+
+    assert [(item.id, item.reason) for item in result.not_saved] == [("c1", "local file (EACCES)")]
+    assert (tmp_path / "gone-c1.md").exists()
+    assert images.exists()
+    assert _tracked(tmp_path) == ["c1", "c2"]
+
+
+def test_an_uploaded_file_that_cant_be_compared_is_reported_and_kept(
+    server, client, tmp_path, monkeypatch
+):
+    server.add_project(P)
+    server.add_file(P, "f1", "gone.pdf")
+    client.projects.pull(P, tmp_path)
+    server.files[P].clear()
+    _cant_compare(monkeypatch, tmp_path / "files" / "f1-gone.pdf")
+
+    result = client.projects.pull(P, tmp_path, prune=True)
+
+    assert [item.id for item in result.not_saved] == ["f1"]
+    assert (tmp_path / "files" / "f1-gone.pdf").exists()
+    assert _tracked(tmp_path / "files") == ["f1"]
+
+
+def test_a_renamed_docs_old_file_that_cant_be_compared_is_removed_by_a_later_prune(
+    server, client, tmp_path, monkeypatch
+):
+    server.add_project(P)
+    server.add_doc(P, "d1", "old.md", content="words")
+    client.docs.pull(P, tmp_path)
+    server.docs[P][0]["file_name"] = "new.md"
+
+    with monkeypatch.context() as patched:
+        _cant_compare(patched, tmp_path / "old.md")
+        result = client.docs.pull(P, tmp_path, prune=True)
+
+    assert [item.id for item in result.not_saved] == ["d1"]
+    assert (tmp_path / "old.md").exists()
+
+    assert client.docs.pull(P, tmp_path, prune=True) == {"new.md": "unchanged", "old.md": "deleted"}
+
+
+def test_a_name_on_a_failing_disk_that_cant_be_compared_stops_the_pull(
+    server, client, tmp_path, monkeypatch
+):
+    _gone_chat(server, client, tmp_path)
+    _cant_compare(monkeypatch, tmp_path / "gone-c1.md", errno.EIO)
+
+    with pytest.raises(OSError, match=os.strerror(errno.EIO)):
+        client.conversations.pull(P, tmp_path, prune=True)
+
+    assert (tmp_path / "gone-c1.md").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes from any folder")
+@pytest.mark.parametrize("stuck", ["c1", "c2", None])
+def test_two_chats_in_one_file_lose_it_only_when_both_are_removed(server, client, tmp_path, stuck):
+    server.add_chat("c1", "one", project=P, files=[image("img-1")])
+    server.add_chat("c2", "two", project=P, files=[image("img-2")])
+    client.conversations.pull(P, tmp_path)
+    # What an older client left: two chats saved under one name.
+    manifest = json.loads((tmp_path / MANIFEST_NAME).read_text())
+    (tmp_path / manifest["c2"]["filename"]).unlink()
+    manifest["c2"]["filename"] = manifest["c1"]["filename"]
+    (tmp_path / MANIFEST_NAME).write_text(json.dumps(manifest))
+    server.conversations.clear()
+
+    if stuck:
+        (tmp_path / "attachments" / stuck).chmod(0o500)
+    try:
+        client.conversations.pull(P, tmp_path, prune=True)
+    finally:
+        if stuck:
+            (tmp_path / "attachments" / stuck).chmod(0o700)
+
+    assert (tmp_path / "one-c1.md").exists() == bool(stuck)
+    assert _tracked(tmp_path) == ([stuck] if stuck else [])

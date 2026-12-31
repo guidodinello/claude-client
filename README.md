@@ -343,17 +343,24 @@ nothing. Over a folder that already has a backup that's suspicious, so they rais
 names the organizations that should have been there (see below).
 
 A manifest entry whose file name points outside its folder, also through a link, is ignored, and a
-copy of the manifest is kept as `.claude-pull-manifest.json.corrupt`.
+copy of the manifest is kept as `.claude-pull-manifest.json.corrupt`. If the manifest of `pull_all`
+is missing or was set aside as corrupt, projects in two folders that only differ as `straße` and
+`strasse` do are pulled into new ones, and the old folders are left for you to delete.
 
 With `prune=True`, `pull_all` deletes the folder of a project that's gone from the web. If something
 in it can't be deleted, the rest is, and it's one `not_saved` item, `project <folder> [<uuid>]:
 local file (EACCES, folder not removed)`, in a result of its own with `deleted_on_web=True`. The
 folder isn't in `deleted`, and every later prune tries again. A link in its place is never followed
-or deleted, whatever it points to, so it's reported until you delete it.
+or deleted, whatever it points to, so it's reported until you delete it. The exception is a link to
+a live project's folder: that's one folder with two names, so it's left alone and not reported.
 
 The same goes for a chat that's gone from the web and whose folder of images can't be removed: its
 `.md` and its manifest entry stay, it's `not_saved` with `local file (EACCES, images not removed)`,
-and every later prune tries again. A link in place of that folder is treated the same.
+and every later prune tries again. A link in place of that folder is reported the same way.
+
+With `prune`, a name that can't be looked at can't be compared with the others, so nothing that might
+be the same file or folder is deleted: each one held back is reported as not saved and keeps its
+entry, and the rest of the pull goes on.
 
 A project can also fail as a whole: if its details, or its docs or conversations listing fails,
 what comes after that in the project isn't pulled. A conversations listing that says there are more

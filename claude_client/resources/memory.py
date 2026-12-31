@@ -9,7 +9,15 @@ from rich.progress import Progress
 from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have, refuse
 from .._files import save_text, stat_if_there
-from .._outcome import FailureCause, ItemKind, NotSaved, PullReport, PullStatus, listed_id
+from .._outcome import (
+    FailureCause,
+    ItemKind,
+    NotSaved,
+    PullReport,
+    PullStatus,
+    item_failure,
+    listed_id,
+)
 from .._transport import BASE_URL, Transport
 from ..models import MelangeEntryDict, MelangeFileDict, MemoryDict
 
@@ -241,7 +249,15 @@ class MemoryResource:
         to_save = {**previous, **entries}
         if prune:
             filenames = {path: path.removeprefix("/") for path in paths}
-            targets = _manifest.prune_targets(previous, entries, filenames, directory=out)
+
+            def held(path: str, filename: str, exc: OSError) -> None:
+                key = f"{org_id}{path}"
+                failure = item_failure(ItemKind.MEMORY, key, key, exc)
+                report.fail(failure, status=PullStatus.FAILED)
+
+            targets = _manifest.prune_targets(
+                previous, entries, filenames, directory=out, on_held=held
+            )
             for path, filename in targets:
                 stale = out / filename
                 stale.unlink(missing_ok=True)
