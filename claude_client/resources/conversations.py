@@ -9,7 +9,14 @@ from rich.progress import Progress
 
 from .. import _manifest, _org_record
 from .._answers import must_be_list, must_have, refuse
-from .._files import media_type, save_download, save_text, stat_if_there, suffix_for
+from .._files import (
+    media_type,
+    names_in,
+    save_download,
+    save_text,
+    stat_if_there,
+    suffix_for,
+)
 from .._outcome import (
     ItemKind,
     NotSaved,
@@ -63,13 +70,12 @@ def _attachment_stem(conv_uuid: str, image: DownloadableImage) -> str:
     return f"{ATTACHMENTS_DIR}/{conv_uuid}/{image['file_uuid']}-{name}"
 
 
-def _existing_attachment(out: Path, stem: str) -> str | None:
-    """The already-saved file for `stem`, whatever extension it was saved with."""
-    stem_path = out / stem
+def _existing_attachment(names: list[str], stem: str) -> str | None:
+    """The already-saved file for `stem` among its folder's, whatever its extension."""
+    folder, _, prefix = stem.rpartition("/")
     # The extension comes from the download's content-type, so it isn't known up front.
     # In-progress downloads are dot-prefixed (see `save_download`), so never match.
-    match = next(stem_path.parent.glob(f"{stem_path.name}.*"), None)
-    return f"{Path(stem).parent.as_posix()}/{match.name}" if match else None
+    return next((f"{folder}/{name}" for name in names if name.startswith(f"{prefix}.")), None)
 
 
 def _add_page(listed: dict[str, ConversationDict], page: list[ConversationDict]) -> bool:
@@ -247,6 +253,9 @@ class ConversationsResource:
         asked for on every run: one without a usable preview, or one inside a tool result
         that claude.ai refuses for good (`is_refused_for_good`). An uploaded image that is
         refused still counts as failed.
+
+        A folder of images that can't be listed costs the whole conversation, not one image:
+        saved without them, its file would lose the links to what is on disk.
         """
         fetched = _FetchedConversation(self.get(conversation_id))
         messages = fetched.conv["chat_messages"]
@@ -256,6 +265,8 @@ class ConversationsResource:
             *((image, True) for msg in messages for image in uploaded_images(msg)),
             *((image, False) for msg in messages for image in tool_images(msg)),
         ]
+        # Outside the loop's `try`: as one image's failure, the chat would be saved.
+        on_disk = names_in(out / ATTACHMENTS_DIR / conversation_id) if images else []
         tried: set[str] = set()
         for image, uploaded in images:
             if not is_downloadable(image) or image["file_uuid"] in tried:
@@ -265,7 +276,7 @@ class ConversationsResource:
             stem = f"{ATTACHMENTS_DIR}/{conversation_id}/{file_uuid}"
             try:
                 stem = _attachment_stem(conversation_id, image)
-                existing = _existing_attachment(out, stem)
+                existing = _existing_attachment(on_disk, stem)
                 if existing:
                     fetched.saved[file_uuid] = existing
                     continue
