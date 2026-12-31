@@ -40,13 +40,13 @@ def stat_if_there(path: Path) -> os.stat_result | None:
 
 def names_in(directory: Path) -> list[str]:
     """
-    The names in a folder, none if there's no such folder. Raises if it couldn't be listed.
+    The names in a folder, none if there's no folder there. Raises if it couldn't be listed.
 
     `Path.glob` drops that error, also halfway, and answers as if nothing was there.
     """
     try:
         entries = os.scandir(directory)
-    except FileNotFoundError:  # only here: later on, it means that the listing was cut
+    except FileNotFoundError, NotADirectoryError:  # only here: later, the listing was cut
         return []
     with entries:
         return [entry.name for entry in entries]

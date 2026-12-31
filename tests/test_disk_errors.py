@@ -294,6 +294,25 @@ def test_an_index_that_cant_see_the_files_is_kept_and_nothing_is_pruned(
     assert sorted(_tracked(out)) == ["new-1", "old-1"]
 
 
+def test_a_files_folder_that_cant_be_read_is_not_pruned_when_the_web_lists_no_files(
+    server, client, tmp_path, monkeypatch
+):
+    server.add_file(P, "old-1", "old.pdf")
+    client.projects.pull(P, tmp_path)
+    out = tmp_path / "files"
+    index = (out / "index.md").read_text()
+    server.files[P].clear()
+
+    with monkeypatch.context() as patched:
+        _fail_one_listing(patched, out, errno.EACCES)
+        result = client.projects.pull(P, tmp_path, prune=True)
+
+    assert [item.name for item in result.not_saved] == ["index.md"]
+    assert (out / "index.md").read_text() == index
+    assert (out / "old-1-old.pdf").exists()
+    assert _tracked(out) == ["old-1"]
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
 def test_a_files_folder_without_read_permission_keeps_the_original(server, client, tmp_path):
     original = _saved_original(server, client, tmp_path)
@@ -355,8 +374,25 @@ def test_an_images_folder_on_a_failing_disk_stops_the_pull(
     assert saved.read_text() == markdown
 
 
-def test_names_in_takes_a_folder_that_isnt_there_as_empty(tmp_path):
-    assert names_in(tmp_path / "missing") == []
+@pytest.mark.parametrize("name", ["missing", "a-file", "a-file/inside"])
+def test_names_in_takes_a_folder_that_isnt_there_as_empty(tmp_path, name):
+    (tmp_path / "a-file").write_text("x")
+
+    assert names_in(tmp_path / name) == []
+
+
+@pytest.mark.parametrize("in_the_way", ["attachments", "attachments/c1"])
+def test_a_chat_with_a_file_where_its_images_folder_goes_is_still_saved(
+    server, client, tmp_path, in_the_way
+):
+    server.add_chat("c1", "pics", project=P, files=[image("img-1")])
+    (tmp_path / in_the_way).parent.mkdir(exist_ok=True)
+    (tmp_path / in_the_way).write_text("x")
+
+    result = client.conversations.pull(P, tmp_path)
+
+    assert [(item.kind, item.id) for item in result.not_saved] == [("image", "img-1")]
+    assert "[Image not downloaded: shot.png]" in (tmp_path / "pics-c1.md").read_text()
 
 
 @pytest.mark.parametrize(

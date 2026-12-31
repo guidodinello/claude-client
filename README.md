@@ -324,6 +324,10 @@ deleted because of it. In a project's `files/`, each file and `index.md` are `no
 nothing there is pruned that run. For a chat's folder of images, the whole chat is `not_saved`: its
 `.md` keeps its links, and the next run tries it again. An unusable disk stops the run, as above.
 
+A folder that can't be entered either (mode `000`) isn't always handled item by item: for `files/`,
+or the images of a chat that didn't change, the pull raises at its first look inside. Nothing in
+that folder is deleted.
+
 If a project's `project.md` or the memory in it (`/memory`) fails, that's one `not_saved` item
 named `project.md`. So is an answer without its description, instructions, memory or controls;
 one that has them empty is saved as usual. Its docs, conversations and files are still pulled, and
