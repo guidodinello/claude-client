@@ -469,7 +469,8 @@ class ConversationsResource:
                 if (uuid := conv["uuid"]) not in entries
                 or entries[uuid].filename != conversation_filename(conv, full_uuid=True)
             }
-            for uuid, filename in _manifest.prune_targets(previous, entries, listed):
+            targets = _manifest.prune_targets(previous, entries, listed, directory=out)
+            for uuid, filename in targets:
                 if uuid not in entries:
                     attachments_dir = out / ATTACHMENTS_DIR / uuid
                     is_ours = (

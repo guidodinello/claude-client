@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import shutil
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -356,3 +357,188 @@ def test_a_project_new_to_a_run_that_stops_in_the_prune_is_tracked(
             client.projects.pull_all(tmp_path, prune=True)
 
     assert _tracked(tmp_path) == ["p1", "p2", "p3"]
+
+
+# ----------------------------------------------- two names that are one folder or file
+
+
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
+def _disk_folds_names(tmp_path: Path) -> bool:
+    (tmp_path / "Straße.probe").write_text("x")
+    return (tmp_path / "Strasse.probe").exists()
+
+
+def _one_folder_for_two_projects(server, client, out: Path) -> None:
+    """
+    A mirror where "two" is the folder of "one". On a disk that folds names, two names like
+    "straße" and "strasse" are that; here a link stands in for it, so it means the same anywhere.
+    """
+    server.add_project("p1", "One")
+    server.add_doc("p1", "d1", "one.md", content="1")
+    server.add_project("p2", "Two")
+    server.add_doc("p2", "d2", "two.md", content="2")
+    client.projects.pull_all(out)
+    shutil.rmtree(out / "two")
+    (out / "two").symlink_to(out / "one")
+
+
+@pytest.mark.parametrize("gone", ["p1", "p2"])
+def test_pruning_a_project_never_deletes_the_folder_it_shares_with_a_live_one(
+    server, client, tmp_path, gone
+):
+    _one_folder_for_two_projects(server, client, tmp_path)
+    live = "p2" if gone == "p1" else "p1"
+    del server.projects[gone]
+
+    result = client.projects.pull_all(tmp_path, prune=True)
+
+    assert result.deleted == []
+    assert result.not_saved == []
+    [kept] = result.projects
+    assert kept.uuid == live
+    assert (kept.path / "project.md").exists()
+    assert list((kept.path / "docs").glob("*.md"))
+
+
+def test_two_live_projects_that_share_a_folder_get_one_each(server, client, tmp_path):
+    _one_folder_for_two_projects(server, client, tmp_path)
+
+    for _ in range(2):  # the second run must find both where the first left them
+        result = client.projects.pull_all(tmp_path, prune=True)
+
+        first, second = result.projects
+        assert first.path == tmp_path / "one"  # the first in the manifest keeps it
+        assert second.path == tmp_path / "two-p2"
+        assert [p.name for p in (first.path / "docs").glob("*.md")] == ["one.md"]
+        assert [p.name for p in (second.path / "docs").glob("*.md")] == ["two.md"]
+        assert result.deleted == []
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("Straße", "Strasse"), ("\ufb01le", "file"), ("\uac00", "\u1100\u1161")],
+    ids=["sharp-s", "ligature", "composed"],
+)
+def test_new_projects_whose_names_a_disk_may_take_for_one_get_their_own_folders(
+    server, client, tmp_path, first, second
+):
+    server.add_project("p1", first)
+    server.add_doc("p1", "d1", "one.md", content="1")
+    server.add_project("p2", second)
+    server.add_doc("p2", "d2", "two.md", content="2")
+
+    for _ in range(2):
+        result = client.projects.pull_all(tmp_path, prune=True)
+
+        folders = [project.path for project in result.projects]
+        assert len({_folded(folder.name) for folder in folders}) == 2
+        assert [p.name for p in (folders[0] / "docs").glob("*.md")] == ["one.md"]
+        assert [p.name for p in (folders[1] / "docs").glob("*.md")] == ["two.md"]
+
+
+def test_a_new_project_never_takes_the_folder_of_a_deleted_one(server, client, tmp_path):
+    server.add_project("p1", "Straße")
+    client.projects.pull_all(tmp_path)
+    del server.projects["p1"]
+    server.add_project("p2", "Strasse")
+
+    client.projects.pull_all(tmp_path)
+    result = client.projects.pull_all(tmp_path, prune=True)
+
+    assert result.deleted == ["straße"]
+    assert (result["Strasse"].path / "project.md").exists()
+
+
+def _two_folders_apart(server, client, tmp_path) -> Path:
+    """
+    A mirror with "straße" and "strasse", as an older client left it on a disk that keeps
+    them apart: it told them apart by their exact names. Skips on a disk that doesn't.
+    """
+    if _disk_folds_names(tmp_path):
+        pytest.skip("this disk takes the two names for one")
+    out = tmp_path / "mirror"
+    server.add_project("p1", "Straße")
+    server.add_project("p2", "Other")
+    client.projects.pull_all(out)
+    (out / "other").rename(out / "strasse")
+    manifest = json.loads((out / MANIFEST_NAME).read_text())
+    manifest["p2"]["filename"] = "strasse"
+    (out / MANIFEST_NAME).write_text(json.dumps(manifest))
+    server.projects["p2"]["name"] = "Strasse"
+    return out
+
+
+def test_two_folders_an_existing_mirror_keeps_apart_are_not_renamed(server, client, tmp_path):
+    out = _two_folders_apart(server, client, tmp_path)
+
+    result = client.projects.pull_all(out, prune=True)
+
+    assert [project.path.name for project in result.projects] == ["straße", "strasse"]
+
+
+def test_a_folder_is_not_renamed_because_the_other_one_is_missing(server, client, tmp_path):
+    out = _two_folders_apart(server, client, tmp_path)
+    shutil.rmtree(out / "straße")
+    (out / "strasse" / "marker").write_text("x")
+
+    result = client.projects.pull_all(out, prune=True)
+
+    assert [project.path.name for project in result.projects] == ["straße", "strasse"]
+    assert (out / "strasse" / "marker").exists()
+    assert result.deleted == []
+
+
+def test_renaming_a_chat_to_a_name_the_disk_may_take_for_the_old_one_keeps_it(
+    server, client, tmp_path
+):
+    server.add_chat("same0000-a", "Straße", "kept words")
+    client.conversations.pull_standalone(tmp_path)
+    server.conversations["same0000-a"].update(name="Strasse", updated_at="t2")
+
+    client.conversations.pull_standalone(tmp_path, prune=True)
+
+    assert "kept words" in (tmp_path / "strasse-same0000.md").read_text()
+
+
+def test_renaming_a_memory_file_to_a_name_the_disk_may_take_for_the_old_one_keeps_it(
+    server, client, tmp_path
+):
+    server.memory[ORG] = {"/straße.md": ("v1", "old words")}
+    client.memory.pull(tmp_path)
+    server.memory[ORG] = {"/strasse.md": ("v1", "kept words")}
+
+    client.memory.pull(tmp_path, prune=True)
+
+    assert (tmp_path / ORG / "strasse.md").read_text() == "kept words"
+
+
+def test_pruning_a_chat_never_deletes_the_file_it_shares_with_a_live_one(server, client, tmp_path):
+    server.add_chat("aaaaaaaa-1", "live", "kept words")
+    server.add_chat("bbbbbbbb-2", "gone")
+    client.conversations.pull_standalone(tmp_path)
+    (tmp_path / "gone-bbbbbbbb.md").unlink()
+    os.link(tmp_path / "live-aaaaaaaa.md", tmp_path / "gone-bbbbbbbb.md")  # two names, one file
+    del server.conversations["bbbbbbbb-2"]
+
+    result = client.conversations.pull_standalone(tmp_path, prune=True)
+
+    assert "deleted" not in result.values()
+    assert (tmp_path / "gone-bbbbbbbb.md").exists()
+
+
+def test_pruning_a_memory_file_never_deletes_the_file_it_shares_with_a_live_one(
+    server, client, tmp_path
+):
+    server.memory[ORG] = {"/live.md": ("v1", "kept words"), "/gone.md": ("v1", "words")}
+    client.memory.pull(tmp_path)
+    (tmp_path / ORG / "gone.md").unlink()
+    os.link(tmp_path / ORG / "live.md", tmp_path / ORG / "gone.md")  # two names, one file
+    del server.memory[ORG]["/gone.md"]
+
+    result = client.memory.pull(tmp_path, prune=True)
+
+    assert "deleted" not in result.values()
+    assert (tmp_path / ORG / "gone.md").exists()

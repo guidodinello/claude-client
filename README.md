@@ -401,13 +401,16 @@ when pruning, until you delete them by hand.
 ### Names on disk
 
 A conversation is saved as `<title>-<first 8 characters of its uuid>.md`, and `pull_all` saves a
-project in a folder named after it, with those 8 characters if another project has that name. Uuids
+project in a folder named after it, with those 8 characters if another project has that name. Names
+that some disks take for one count as the same name, like `Straße` and `Strasse` on macOS. Uuids
 start with the time, so two items created within about a minute can share them. Then the full uuid
 is used. An item that already has a short name keeps it.
 
 An older version may have saved several chats in one file. Each is fetched again, into a file with
 its full uuid. The shared file isn't rewritten: `--prune` deletes it if they were all saved, and one
-that failed keeps it. Of several projects in one folder, the first keeps the folder.
+that failed keeps it. Of several projects in one folder, also under two such names, the first keeps
+the folder and the others are pulled into new ones. A prune never deletes a file or folder that is
+another name of one it keeps.
 
 ### What a conversation's Markdown holds
 

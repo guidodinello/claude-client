@@ -16,6 +16,7 @@ from typing import Any
 from logger import get_logger
 
 from ._files import stat_if_there
+from ._outcome import stops_run
 from .exceptions import NotFoundError
 
 logger = get_logger(__name__)
@@ -163,7 +164,7 @@ def prune_targets(
     current: dict[str, ManifestEntry],
     listed: Mapping[str, str] | None = None,
     *,
-    directory: Path | None = None,
+    directory: Path,
 ) -> list[tuple[str, str]]:
     """
     (uuid, filename) pairs from a prior manifest that no longer belong to any uuid in
@@ -188,9 +189,9 @@ def prune_targets(
     ignoring case, since on some filesystems they are the same file. A pull whose items
     can fail must pass it.
 
-    `directory` is where the files are. With it, a filename is never returned if it's
-    another spelling of a file in `current`: some filesystems ignore case, or give back an
-    accented name in another form, and deleting the "old" name would delete that file.
+    `directory` is where the files, or folders, are. A filename is never returned if it's
+    another name of one in `current`: some filesystems ignore case, take "ß" for "ss", or
+    give back an accented name in another form, and deleting the "old" name would delete it.
     """
     current_filenames = {entry.filename for entry in current.values()}
     # Not saved: no entry this run, or still the one carried over from the last run.
@@ -209,16 +210,26 @@ def prune_targets(
         if entry.filename.casefold() in unsaved_filenames:
             continue
         targets.append((uuid, entry.filename))
-    if directory is None or not targets:
+    if not targets:
         return targets
-    kept = {_identity(directory / filename) for filename in current_filenames} - {None}
-    return [target for target in targets if _identity(directory / target[1]) not in kept]
+    kept = {identity(directory / filename) for filename in current_filenames} - {None}
+    return [target for target in targets if identity(directory / target[1]) not in kept]
 
 
-def _identity(path: Path) -> tuple[int, int] | None:
-    """What two names of one file share, None if there's no such file."""
+def identity(path: Path) -> tuple[int, int] | None:
+    """
+    What two names of one file or folder share, None if there's nothing at `path`.
+
+    It's that of what a link points to, so a folder reached through one counts as that
+    folder. It's the link's own if that can't be had: a loop, a missing target.
+    """
     try:
-        stat = path.stat()
-    except FileNotFoundError:
-        return None
-    return stat.st_dev, stat.st_ino
+        found = path.stat()
+    except OSError as exc:
+        if stops_run(exc):
+            raise
+        try:
+            found = path.lstat()
+        except FileNotFoundError, NotADirectoryError:
+            return None
+    return found.st_dev, found.st_ino

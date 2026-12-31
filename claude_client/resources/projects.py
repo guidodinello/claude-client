@@ -1,5 +1,6 @@
 import builtins
 import shutil
+import unicodedata
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -79,8 +80,18 @@ def project_name(project: ProjectDict, uuid: str) -> str:
     return name if isinstance(name, str) else uuid
 
 
+def _folded(name: str) -> str:
+    """
+    What two names share if a disk may take them for one, as macOS's does with "Straße" and
+    "strasse": their case folded, whichever way their letters are composed.
+    """
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
 def _resolve_project_slugs(
-    projects: list[tuple[str, ProjectDict]], previous: dict[str, _manifest.ManifestEntry]
+    projects: list[tuple[str, ProjectDict]],
+    previous: dict[str, _manifest.ManifestEntry],
+    out_root: Path,
 ) -> dict[str, str]:
     """
     Disambiguate slugify(name) collisions across every chat-capable org's projects.
@@ -94,28 +105,39 @@ def _resolve_project_slugs(
     disappeared, the survivor's slug would drop its disambiguating suffix and
     rename-then-prune its own directory for no reason other than a sibling being gone from
     this run's listing. If an older client gave one directory to several of this run's
-    projects, the first in the manifest keeps it.
+    projects, under one name or two (see `_folded`), the first in the manifest keeps it.
 
     The others get the shortest name that no one else has or would get too: the bare slug,
     then with the start of the uuid, then with all of it. Uuids start with the time, so two
-    projects made together have the same start.
+    projects made together have the same start. No new name is one that a disk may take
+    for another's, also on a disk that wouldn't: the mirror may be copied to one that does.
     """
     names = {(uuid := listed_id(project)): project_name(project, uuid) for _, project in projects}
     resolved: dict[str, str] = {}
+    kept: list[tuple[str, tuple[int, int] | None]] = []  # each kept name and its folder
     for uuid, entry in previous.items():
-        if uuid in names and entry.filename not in resolved.values():
-            resolved[uuid] = entry.filename
-    taken = {entry.filename for entry in previous.values()}
+        if uuid not in names:
+            continue
+        name, here = entry.filename, _manifest.identity(out_root / entry.filename)
+        # What's on disk decides, so two folders that a disk keeps apart are never renamed.
+        # Only one whose own folder is missing is judged by its name: nothing of it moves.
+        if not any(
+            _folded(name) == _folded(other) if here is None else here == there
+            for other, there in kept
+        ):
+            resolved[uuid] = name
+            kept.append((name, here))
+    taken = {_folded(entry.filename) for entry in previous.values()}
 
     pending = {uuid: slugify(name) for uuid, name in names.items() if uuid not in resolved}
     for with_uuid in ("{slug}", "{slug}-{uuid:.8}"):
         wanted = {uuid: with_uuid.format(slug=slug, uuid=uuid) for uuid, slug in pending.items()}
-        counts = Counter(wanted.values())
+        counts = Counter(map(_folded, wanted.values()))
         for uuid, name in wanted.items():
-            if counts[name] == 1 and name not in taken:
+            if counts[_folded(name)] == 1 and _folded(name) not in taken:
                 resolved[uuid] = name
                 del pending[uuid]
-        taken.update(resolved.values())
+        taken.update(map(_folded, resolved.values()))
     return resolved | {uuid: f"{slug}-{uuid}" for uuid, slug in pending.items()}
 
 
@@ -488,7 +510,7 @@ class ProjectsResource:
         projects = self.list()
         out_root.mkdir(parents=True, exist_ok=True)
         previous = _manifest.load(out_root)
-        slugs = _resolve_project_slugs(projects, previous)
+        slugs = _resolve_project_slugs(projects, previous, out_root)
         listed: dict[str, set[str]] = {org_id: set() for org_id in orgs.with_chat}
         for org_id, project in projects:
             listed[org_id].add(project["uuid"])
@@ -549,7 +571,7 @@ class ProjectsResource:
         if prune:
             # An error that stops the run must not cost the record of what it has pulled.
             _manifest.save(out_root, to_save)
-            for uuid, slug in _manifest.prune_targets(previous, entries):
+            for uuid, slug in _manifest.prune_targets(previous, entries, directory=out_root):
                 folder = out_root / slug
                 error = _remove_folder(folder)
                 # Asked even without an error: rmtree says nothing about a link to nothing.

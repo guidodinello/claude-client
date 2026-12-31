@@ -241,7 +241,8 @@ class MemoryResource:
         to_save = {**previous, **entries}
         if prune:
             filenames = {path: path.removeprefix("/") for path in paths}
-            for path, filename in _manifest.prune_targets(previous, entries, filenames):
+            targets = _manifest.prune_targets(previous, entries, filenames, directory=out)
+            for path, filename in targets:
                 stale = out / filename
                 stale.unlink(missing_ok=True)
                 _remove_empty_parents(stale, out)

@@ -86,37 +86,37 @@ def test_save_does_not_leave_a_temp_file_behind(tmp_path):
     assert (tmp_path / MANIFEST_NAME).exists()
 
 
-def test_prune_targets_empty_manifest():
+def test_prune_targets_empty_manifest(tmp_path):
     current = {"doc-1": ManifestEntry(filename="notes.md", updated_at="")}
-    assert prune_targets({}, current) == []
+    assert prune_targets({}, current, directory=tmp_path) == []
 
 
-def test_prune_targets_uuid_present_and_unchanged_is_kept():
+def test_prune_targets_uuid_present_and_unchanged_is_kept(tmp_path):
     entry = ManifestEntry(filename="notes.md", updated_at="")
     previous = {"doc-1": entry}
     current = {"doc-1": entry}
-    assert prune_targets(previous, current) == []
+    assert prune_targets(previous, current, directory=tmp_path) == []
 
 
-def test_prune_targets_uuid_absent_from_current_is_pruned():
+def test_prune_targets_uuid_absent_from_current_is_pruned(tmp_path):
     previous = {
         "doc-1": ManifestEntry(filename="notes.md", updated_at=""),
         "doc-2": ManifestEntry(filename="other.md", updated_at=""),
     }
     current = {"doc-1": previous["doc-1"]}
-    assert prune_targets(previous, current) == [("doc-2", "other.md")]
+    assert prune_targets(previous, current, directory=tmp_path) == [("doc-2", "other.md")]
 
 
-def test_prune_targets_renamed_uuid_prunes_old_filename():
+def test_prune_targets_renamed_uuid_prunes_old_filename(tmp_path):
     """A uuid still present but resolved to a new filename orphans its old one."""
     previous = {"doc-1": ManifestEntry(filename="old-name.md", updated_at="")}
     current = {"doc-1": ManifestEntry(filename="new-name.md", updated_at="")}
-    assert prune_targets(previous, current) == [("doc-1", "old-name.md")]
+    assert prune_targets(previous, current, directory=tmp_path) == [("doc-1", "old-name.md")]
 
 
-def test_prune_targets_never_deletes_a_filename_claimed_by_another_live_uuid():
+def test_prune_targets_never_deletes_a_filename_claimed_by_another_live_uuid(tmp_path):
     """A deleted doc's old filename must not be pruned if a different uuid reused it
     this run (freed-name reuse) — deleting it would destroy the new doc's file."""
     previous = {"doc-1": ManifestEntry(filename="notes.md", updated_at="")}
     current = {"doc-2": ManifestEntry(filename="notes.md", updated_at="")}
-    assert prune_targets(previous, current) == []
+    assert prune_targets(previous, current, directory=tmp_path) == []
