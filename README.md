@@ -336,8 +336,8 @@ copy of the manifest is kept as `.claude-pull-manifest.json.corrupt`.
 With `prune=True`, `pull_all` deletes the folder of a project that's gone from the web. If something
 in it can't be deleted, the rest is, and it's one `not_saved` item, `project <folder> [<uuid>]:
 local file (EACCES, folder not removed)`, in a result of its own with `deleted_on_web=True`. The
-folder isn't in `deleted`, and every later prune tries again. A link in its place is never followed
-or deleted, so it's reported until you delete it.
+folder isn't in `deleted`, and every later prune tries again. A link to another folder in its place
+is never followed or deleted, so it's reported until you delete it.
 
 A project can also fail as a whole: if its details, or its docs or conversations listing fails,
 what comes after that in the project isn't pulled. A conversations listing that says there are more
