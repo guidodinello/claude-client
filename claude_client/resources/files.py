@@ -1,13 +1,20 @@
 import builtins
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from pathlib import Path
 
 from curl_cffi.requests.exceptions import RequestException
 from rich.progress import Progress
 
 from .. import _manifest
-from .._files import media_type, save_download, save_text, stat_if_there, suffix_for
+from .._files import (
+    media_type,
+    names_in,
+    save_download,
+    save_text,
+    stat_if_there,
+    suffix_for,
+)
 from .._outcome import (
     ItemKind,
     NotSaved,
@@ -129,10 +136,10 @@ def _upload_name(uuid: str, filename: str) -> str:
     return name.casefold()
 
 
-def _copies(out: Path, uuid: str) -> list[str]:
-    """The names of the file's copies on disk, an original before a converted one."""
-    names = (path.name for path in out.glob(f"{uuid}-*"))
-    return sorted(names, key=lambda name: (_is_converted(name), name))
+def _copies(names: Iterable[str], uuid: str) -> list[str]:
+    """The file's copies among the names in its folder, an original before a converted one."""
+    copies = (name for name in names if name.startswith(f"{uuid}-"))
+    return sorted(copies, key=lambda name: (_is_converted(name), name))
 
 
 # ---------------------------------------------------------------------- resource
@@ -178,6 +185,9 @@ class FilesResource:
 
         A file that can't be downloaded from claude.ai is reported and marked in the index on
         every run. Nothing about it is remembered, so it's saved as soon as it can be.
+
+        A folder that can't be listed isn't an empty one: the file being saved fails, or the
+        index does, and then nothing is pruned either.
         """
         out = Path(output_dir)
         files: dict[str, ProjectFileDict] | None = None
@@ -199,12 +209,14 @@ class FilesResource:
                     entries[uuid] = _manifest.ManifestEntry(filename=filename, updated_at="")
             progress.advance(task_id)
 
-        saved_as = {uuid: next(iter(_copies(out, uuid)), None) for uuid in files}
+        saved_as: dict[str, str | None] | None = None
         with report.item(ItemKind.FILE, project_id, INDEX_NAME):
+            names = names_in(out)  # also with no files listed: a prune follows
+            saved_as = {uuid: next(iter(_copies(names, uuid)), None) for uuid in files}
             self._save_index(out, files, saved_as)
 
         to_save = {**previous, **entries}
-        if prune:
+        if prune and saved_as is not None:
             missing = {
                 _upload_name(uuid, _original_filename(uuid, files[uuid]))
                 for uuid, filename in saved_as.items()
@@ -223,7 +235,7 @@ class FilesResource:
         here. Any other failure raises, and so does a refusal when there's a copy already
         (with `force`): the file isn't left out then, it just couldn't be downloaded again.
         """
-        copies = _copies(out, uuid)
+        copies = _copies(names_in(out), uuid)
         original_address = _original_address(file)
         address = original_address or _preview_address(file)
         if copies and (not force or address is None):
